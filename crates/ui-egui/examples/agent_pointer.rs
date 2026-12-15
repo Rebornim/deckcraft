@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use automation::agents::{AgentSettings, AgentSwitch};
 use automation::pointer;
+use deckcraft_ui_egui::SlideApp;
 use deckcraft_ui_egui::agents::Agents;
 use deckcraft_ui_egui::platform::Platform;
-use deckcraft_ui_egui::SlideApp;
 use serde_json::json;
 
 struct Window(SlideApp);
@@ -57,7 +57,8 @@ fn main() {
             let mut app = SlideApp::new(&cc.egui_ctx, platform).expect("window");
             let folder = link.join("files");
             std::fs::create_dir_all(&folder).unwrap();
-            let agents = Agents::new(Some(link), "DeckCraft trial".into(), AgentSwitch::fixed(true, true), AgentSettings::default(), Box::new(|_| Ok(())));
+            let agents =
+                Agents::new(Some(link), "DeckCraft trial".into(), AgentSwitch::fixed(true, true), AgentSettings::default(), Box::new(|_| Ok(())));
             app.with_agents(agents.with_default_folder(Some(folder)));
             app.session.execute("file.new", &json!({})).ok();
             Window(app)
@@ -79,6 +80,47 @@ fn main() {
         // Commands on other ribbon tabs: the pointer opens the tab first
         ("transition.set", json!({"kind": "fade"})),
         ("format.bold", json!({})),
+        // The tester's failing steps (pointer-report-build5): tabs, handles, values, text, tables, views, panes, show
+        ("slide.new", json!({"layout": "titleOnly"})),
+        ("view.tab", json!({"tab": "Insert"})),
+        ("shape.insert", json!({"preset": "roundRect", "rect": [200.0, 160.0, 220.0, 140.0]})),
+        ("shape.line", json!({"color": "#ffffff", "width": 3.0})),
+        ("shape.rotate", json!({"by": 15.0})),
+        ("shape.resize", json!({"w": 300.0, "h": 170.0})),
+        ("shape.move", json!({"dx": -90.0})),
+        ("format.size", json!({"size": 32.0})),
+        ("format.color", json!({"color": "#ffd166"})),
+        ("format.alignRight", json!({})),
+        ("insert.textBox", json!({"rect": [520.0, 300.0, 260.0, 60.0], "text": "Night swim"})),
+        ("text.edit", json!({"end": true})),
+        ("text.insert", json!({"text": " tonight"})),
+        ("text.selectAll", json!({})),
+        ("format.underline", json!({})),
+        ("text.exit", json!({})),
+        ("shape.insert", json!({"preset": "star5", "rect": [600.0, 60.0, 90.0, 90.0]})),
+        ("arrange.align", json!({"edge": "right"})),
+        ("edit.selectAll", json!({})),
+        ("arrange.group", json!({})),
+        ("arrange.ungroup", json!({})),
+        ("slide.new", json!({"layout": "blank"})),
+        ("insert.table", json!({"rows": 3, "cols": 3, "rect": [100.0, 100.0, 360.0, 150.0]})),
+        ("text.set", json!({"text": "Day", "cell": [0, 0]})),
+        ("table.style", json!({"style": "medium2-accent2"})),
+        ("insert.chart", json!({"type": "column", "rect": [500.0, 100.0, 360.0, 260.0]})),
+        ("chart.options", json!({"title": "Tickets"})),
+        ("design.variant", json!({"index": 1})),
+        ("transition.set", json!({"kind": "push"})),
+        ("animation.set", json!({"effect": "fly"})),
+        ("view.zoomIn", json!({})),
+        ("view.fit", json!({})),
+        ("view.sorter", json!({})),
+        ("view.normal", json!({})),
+        ("view.pane", json!({"pane": "selection"})),
+        ("view.pane", json!({"pane": null})),
+        ("view.gridlines", json!({"on": true})),
+        ("edit.delete", json!({})),
+        ("show.start", json!({})),
+        ("show.end", json!({})),
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false);
@@ -108,6 +150,14 @@ fn main() {
         frame += 1;
     }
     for play in pointer::played(&h.ctx) {
-        println!("PLAYED {:20} label={:24} buttons={} places={} {:.2}s #{}", play.command, play.label, play.buttons.len(), play.places, play.seconds, play.count);
+        println!(
+            "PLAYED {:20} label={:24} buttons={} places={} {:.2}s #{}",
+            play.command,
+            play.label,
+            play.buttons.len(),
+            play.places,
+            play.seconds,
+            play.count
+        );
     }
 }

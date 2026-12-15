@@ -148,6 +148,10 @@ impl PaneContent<Pane> for Content<'_, '_> {
 
     fn body(&mut self, pane: &Pane, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         let mut app = self.app.borrow_mut();
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(pane, Pane::Task(_)) {
+            crate::agent_aim::drawn_pane(ui.ctx(), ui.max_rect());
+        }
         match pane {
             Pane::Thumbs => thumbs::body(&mut app, ui, cx),
             Pane::Outline => crate::sorter::outline_body(&mut app, ui, cx),
