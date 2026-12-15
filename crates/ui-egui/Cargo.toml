@@ -36,6 +36,7 @@ craft = { workspace = true, features = ["update", "automation-agents", "control-
 craft-update = { workspace = true }
 
 [dev-dependencies]
+image = { workspace = true }
 craft = { workspace = true, features = ["screen-testing"] }
 eframe = { workspace = true }
 skrifa = { workspace = true }
