@@ -109,6 +109,8 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .flags(&flags)
         .flag_policy(NotesFlagPolicy::OutsideCaret)
         .show(ui);
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::agent_aim::drawn_notes(ui.ctx(), out.response.rect.intersect(ui.clip_rect()));
     if out.changed {
         let _ = app.run("slide.notes", json!({"body": apply(&body, &notes), "index": index, "coalesce": true}));
     }

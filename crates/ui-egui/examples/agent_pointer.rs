@@ -76,6 +76,9 @@ fn main() {
         ("shape.insert", json!({"preset": "rect", "rect": [400.0, 80.0, 120.0, 80.0]})),
         ("shape.insert", json!({"preset": "rect", "rect": [560.0, 80.0, 120.0, 80.0]})),
         ("shape.fill", json!({"color": "#2f7de0"})),
+        // Commands on other ribbon tabs: the pointer opens the tab first
+        ("transition.set", json!({"kind": "fade"})),
+        ("format.bold", json!({})),
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false);

@@ -19,8 +19,11 @@ impl SlideApp {
     /// frame's first pass only, and the command states the frame's passes show are taken after it ran.
     /// The agents link's requests run with the agent folders in force ([`crate::agents`]).
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
+        // The pointer opens the ribbon tab that holds the button of the command it acts out
         #[cfg(not(target_arch = "wasm32"))]
-        crate::agent_aim::point(self, ctx);
+        if let Some(tab) = crate::agent_aim::point(self, ctx) {
+            self.ui.tab = tab.into();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);
         let Some(mut channel) = self.control.take() else { return };

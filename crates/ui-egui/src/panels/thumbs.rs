@@ -127,6 +127,8 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         }
         tile
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::agent_aim::drawn_thumbs(ui.ctx(), out.response.shown.iter().map(|row| (row.key, row.rect.intersect(ui.clip_rect()))));
     for event in out.response.events {
         match event {
             CollectionEvent::Selection { change, .. } => {
