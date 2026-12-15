@@ -20,6 +20,8 @@ impl SlideApp {
     /// The agents link's requests run with the agent folders in force ([`crate::agents`]).
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_aim::point(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);

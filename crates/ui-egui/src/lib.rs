@@ -23,6 +23,8 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 /// Agents in the open window through the ArtCraft Launcher's switch (desktop).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_aim;
 pub mod backstage;
 pub mod canvas;
 pub mod confined_files;

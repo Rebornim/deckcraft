@@ -70,6 +70,12 @@ fn main() {
         ("insert.textBox", json!({"rect": [330.0, 240.0, 200.0, 60.0], "text": "Night swim"})),
         ("format.bold", json!({})),
         ("slide.duplicate", json!({})),
+        // A run of the same command: one click on its button, then each new box is dragged out
+        ("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 120.0, 80.0]})),
+        ("shape.insert", json!({"preset": "rect", "rect": [240.0, 80.0, 120.0, 80.0]})),
+        ("shape.insert", json!({"preset": "rect", "rect": [400.0, 80.0, 120.0, 80.0]})),
+        ("shape.insert", json!({"preset": "rect", "rect": [560.0, 80.0, 120.0, 80.0]})),
+        ("shape.fill", json!({"color": "#2f7de0"})),
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false);
@@ -86,6 +92,8 @@ fn main() {
         |reply| {
             if let Some((command, reply)) = reply {
                 println!("REPLY f{frame:04} {command}: {}", reply.map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
+                let (at, changed) = pointer::now_at(&cell.borrow().ctx);
+                println!("   pointer {at:?} last changed {changed:?}");
             }
             save(frame);
             frame += 1;
@@ -97,6 +105,6 @@ fn main() {
         frame += 1;
     }
     for play in pointer::played(&h.ctx) {
-        println!("PLAYED {:20} label={:20} buttons={} places={} {:.2}s", play.command, play.label, play.buttons.len(), play.places, play.seconds);
+        println!("PLAYED {:20} label={:24} buttons={} places={} {:.2}s #{}", play.command, play.label, play.buttons.len(), play.places, play.seconds, play.count);
     }
 }
