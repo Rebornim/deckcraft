@@ -25,6 +25,11 @@ impl eframe::App for Window {
     }
 }
 
+/// Signs in as an agent's client does.
+fn connect(addr: std::net::SocketAddr, token: &str) -> automation::client::ControlClient {
+    automation::client::ControlClient::connect(addr, token).expect("signed in")
+}
+
 fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).expect("output folder"));
     std::fs::create_dir_all(&out).unwrap();

@@ -24,7 +24,7 @@ fn client(dir: &Path) -> automation::client::ControlClient {
         std::thread::sleep(Duration::from_millis(20));
     };
     let token = std::fs::read_to_string(dir.join(automation::agents::TOKEN_FILE)).expect("token file");
-    automation::client::ControlClient::connect_challenged(([127, 0, 0, 1], found.port).into(), token.trim()).expect("signed in")
+    super::connect(([127, 0, 0, 1], found.port).into(), token.trim())
 }
 
 /// `calls` one after the other, or each on its own connection at once.
