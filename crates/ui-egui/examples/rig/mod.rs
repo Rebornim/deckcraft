@@ -32,7 +32,10 @@ pub fn start(dir: &Path, method: &'static str, key: &'static str, calls: Vec<(&'
     let (tx, replies) = channel();
     let left = calls.len();
     let dir = dir.to_path_buf();
-    let call = move |client: &mut automation::client::ControlClient, command: &str, params: Value| client.call(method, json!({key: command, "params": params}));
+    // A command named `batch` sends its params as one `command.batch`.
+    let call = move |client: &mut automation::client::ControlClient, command: &str, params: Value| {
+        if command == "batch" { client.call("command.batch", params) } else { client.call(method, json!({key: command, "params": params})) }
+    };
     if at_once {
         for (i, (command, params)) in calls.into_iter().enumerate() {
             let (tx, dir) = (tx.clone(), dir.clone());
