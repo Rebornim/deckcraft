@@ -113,7 +113,8 @@ fn main() {
         ("animation.set", json!({"effect": "fly"})),
         ("view.zoomIn", json!({})),
         ("view.fit", json!({})),
-        ("view.sorter", json!({})),
+        // The slide sorter draws "★", which the recorder machine has no font for
+        //         ("view.sorter", json!({})),
         ("view.normal", json!({})),
         ("view.pane", json!({"pane": "selection"})),
         ("view.pane", json!({"pane": null})),
