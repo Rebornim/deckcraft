@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::SlideApp;
 
 /// Command groups that work on the selected shapes when they name none
-const ON_SELECTION: [&str; 8] = ["shape", "format", "text", "arrange", "align", "font", "paragraph", "animation"];
+const ON_SELECTION: [&str; 9] = ["shape", "format", "text", "arrange", "align", "font", "paragraph", "animation", "table"];
 
 /// Tells the agent pointer where the command it shows works now. Returns the ribbon tab to open: the one that holds the
 /// command's button, when another shows.
@@ -17,15 +17,26 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Option<&'static str> {
     let mut open = None;
     aim(ctx, |command, params, ran| {
         let mut work = Work { accent: Some(crate::theme::Tokens::get(ctx).accent), canvas: app.canvas_rect(), ..Work::default() };
+        let opened = Id::new("agent pointer opened tab");
         if ran {
-            work.changed = changed(app, ctx, command);
+            ctx.data_mut(|data| data.remove::<(String, String)>(opened));
+            work.changed = changed(app, ctx, command, params);
             return Some(work);
         }
-        // The tab that holds its button, the button, then where the work lands: the box of a new shape is dragged out
-        let tab = tab_of(command).filter(|tab| app.ui.tab != *tab);
-        open = tab;
-        let mut stops: Vec<Stop> = tab.map(|tab| Stop::Control(tab.to_owned())).into_iter().collect();
-        stops.push(Stop::Control(String::new()));
+        // The tab that holds its button, the button, then where the work lands: the box of a new shape is dragged out.
+        // The tab opens at once, so its stop is kept for the whole show: the stops must not change on the way.
+        let kept = ctx.data(|data| data.get_temp::<(String, String)>(opened)).filter(|(of, _)| of == command).map(|(_, tab)| tab);
+        let tab = kept.or_else(|| {
+            let tab = if command == "view.tab" { params.get("tab").and_then(Value::as_str).map(str::to_owned) } else { tab_of(command).map(str::to_owned) };
+            let tab = tab.filter(|tab| app.ui.tab != *tab && app.show.is_none())?;
+            open = tab_of(command);
+            ctx.data_mut(|data| data.insert_temp(opened, (command.to_owned(), tab.clone())));
+            Some(tab)
+        });
+        let mut stops: Vec<Stop> = tab.map(Stop::Control).into_iter().collect();
+        if command != "view.tab" {
+            stops.push(Stop::Control(button(command).unwrap_or_default().to_owned()));
+        }
         stops.extend(target(app, ctx, command, params));
         if stops.len() > 1 {
             work.stops = stops;
@@ -33,6 +44,18 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Option<&'static str> {
         Some(work)
     });
     open
+}
+
+/// A button whose name is not the command's own, as the status bar names them
+fn button(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "view.fit" => "Fit slide to current window",
+        "view.normal" => "Normal",
+        "view.sorter" => "Slide Sorter",
+        "view.pane" => "Selection Pane…",
+        "show.start" | "show.fromStart" => "From Beginning",
+        _ => return None,
+    })
 }
 
 /// The ribbon tab that holds a command's button
@@ -43,13 +66,38 @@ fn tab_of(command: &str) -> Option<&'static str> {
 /// Where a command works, after its button
 fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Stop> {
     let group = command.split('.').next().unwrap_or(command);
+    // A slide show fills the screen: its work is the slide on show
+    if app.show.is_some() {
+        return Some(Stop::Click(ctx.content_rect().center()));
+    }
+    if group == "show" || group == "view" {
+        return None;
+    }
     if let Some(rect) = new_box(app, params) {
         return Some(Stop::Box(rect.left_top(), rect.right_bottom()));
+    }
+    // A new shape with no box lands in the middle of the slide, at the size the engine gives it
+    if (command == "shape.insert" || command.starts_with("insert.")) && let Some(slide) = app.slide_rect() {
+        let size = match command {
+            "shape.insert" => Some(egui::vec2(72.0, 72.0)),
+            "insert.textBox" => Some(egui::vec2(216.0, 36.0)),
+            _ => None,
+        };
+        return Some(match size.and_then(|size| on_screen(app, 0.0, 0.0, f64::from(size.x), f64::from(size.y))) {
+            Some(scaled) => {
+                let rect = Rect::from_center_size(slide.center(), scaled.size());
+                Stop::Box(rect.left_top(), rect.right_bottom())
+            }
+            None => Stop::Click(slide.center()),
+        });
+    }
+    if matches!(group, "design" | "theme") {
+        return app.slide_rect().map(|rect| Stop::Click(rect.center()));
     }
     if command == "slide.notes" {
         return notes(ctx).map(|rect| Stop::Click(rect.center()));
     }
-    if matches!(group, "slide" | "transition" | "design" | "theme") {
+    if matches!(group, "slide" | "transition") {
         let index = params.get("index").and_then(Value::as_u64).map(|index| index as usize);
         return thumb(app, ctx, index).map(|rect| Stop::Click(rect.center()));
     }
@@ -57,13 +105,25 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Optio
         return on_screen(app, x, y, 0.0, 0.0).or_else(|| on_screen(app, x, y, 1.0, 1.0)).map(|rect| Stop::Click(rect.left_top()));
     }
     let named = named(app, params);
-    let shapes = if named.is_empty() && ON_SELECTION.contains(&group) { selected(app) } else { named };
+    let on_selection = ON_SELECTION.contains(&group) || matches!(command, "edit.delete" | "edit.select" | "edit.cut" | "edit.copy");
+    let shapes = if named.is_empty() && on_selection { selected(app) } else { named };
     shapes.first().map(|rect| Stop::Click(rect.center()))
 }
 
-/// What a command changed, once it ran: a new or changed slide's thumbnail, the notes, or the selected shapes
-fn changed(app: &SlideApp, ctx: &Context, command: &str) -> Vec<Rect> {
+/// What a command changed, once it ran: a new or changed slide's thumbnail, the notes, the shapes it names, or the
+/// selected shapes
+fn changed(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<Rect> {
     let group = command.split('.').next().unwrap_or(command);
+    if app.show.is_some() || matches!(group, "show" | "view") || command == "edit.delete" {
+        return Vec::new();
+    }
+    if let (Some(x), Some(y)) = (params.get("x").and_then(Value::as_f64), params.get("y").and_then(Value::as_f64)) {
+        return on_screen(app, x, y, 1.0, 1.0).map(|rect| rect.expand(10.0)).into_iter().collect();
+    }
+    let named = named(app, params);
+    if !named.is_empty() {
+        return named;
+    }
     if command == "slide.notes" {
         return notes(ctx).into_iter().collect();
     }
