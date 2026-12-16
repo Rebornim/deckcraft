@@ -193,6 +193,27 @@ impl Scene {
         self.settle(4);
     }
 
+    /// Turns the mouse wheel over a place, as a person scrolls a list: `dy` points down the list.
+    fn wheel(&mut self, at: Pos2, dy: f32) {
+        self.h.event(egui::Event::PointerMoved(at));
+        self.h.step();
+        self.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -dy),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
+        self.settle(40);
+        self.h.remove_cursor();
+        self.settle(6);
+    }
+
+    /// Where the clickable control `name` is now, if it is on the screen.
+    fn place(&self, name: &str) -> Option<Rect> {
+        find(&self.h.ctx, name, self.size)
+    }
+
     /// The shapes of the current slide, top level, in drawing order.
     fn shape_ids(&self) -> Vec<u32> {
         let Some(state) = self.app().session.active() else { return Vec::new() };
@@ -731,11 +752,172 @@ fn charts(sc: &mut Scene) {
     sc.shot("after_palette");
 }
 
+/// Recolour 60 stars among 80 shapes: far too many to visit one by one.
+fn many(sc: &mut Scene) {
+    blank(sc);
+    sc.run("view.tab", json!({"tab": "Home"}));
+    let mut dice = Dice(31);
+    // Twenty places of the eighty hold a circle, picked by the dice
+    let mut circles: Vec<usize> = Vec::new();
+    while circles.len() < 20 {
+        let k = (dice.next() * 80.0) as usize % 80;
+        if !circles.contains(&k) {
+            circles.push(k);
+        }
+    }
+    let mut stars = Vec::new();
+    let mut others = Vec::new();
+    for j in 0..80 {
+        let x = 30.0 + (j % 10) as f64 * 90.0 + dice.next() * 14.0;
+        let y = 20.0 + (j / 10) as f64 * 63.0 + dice.next() * 10.0;
+        let star = !circles.contains(&j);
+        let (preset, color) = if star { ("star5", "#D6B04A") } else { ("ellipse", "#9AA0A8") };
+        let id = sc.insert(preset, [x, y, 40.0, 40.0], color);
+        if star { stars.push(id) } else { others.push(id) }
+    }
+    sc.run("edit.deselect", json!({}));
+    sc.note("targets", json!(stars));
+    sc.note("others", json!(others));
+    sc.shot("before");
+    sc.run("edit.select", json!({"ids": stars}));
+    sc.shot("sel");
+    sc.run("shape.fill", json!({"color": "#3577C9", "ids": stars}));
+    sc.shot("after_sel");
+    sc.run("edit.deselect", json!({}));
+    sc.shot("after");
+    sc.run("edit.select", json!({"ids": [stars[0]]}));
+    if sc.click("Shape Fill options") || sc.click("Shape Fill") {
+        sc.shot("menu");
+        sc.escape();
+    }
+}
+
+/// Push on 30 slides: the sorter holds more slides than the window shows, so it scrolls.
+fn roll(sc: &mut Scene) {
+    let titles: Vec<String> = (0..30).map(|k| format!("{} {}", TITLES[k % TITLES.len()], k / TITLES.len() + 1)).collect();
+    title_slides(sc, &titles);
+    sc.sorter(2.0);
+    sc.run("view.tab", json!({"tab": "Transitions"}));
+    sc.shot("before");
+    // The wheel turns over the grid's first tile; each turn moves the grid a fixed amount, so every pass stops at the same places
+    let at = sc.place("1").map_or(Pos2::new(W * 0.5, HT * 0.55), |r| r.center());
+    sc.note("wheelAt", json!([at.x, at.y]));
+    const STEP: f32 = 330.0;
+    let mut rolls = 0;
+    for k in 1..=6 {
+        let last = sc.place("30");
+        let shown = last.is_some_and(|r| r.max.y < HT - 30.0);
+        if shown {
+            break;
+        }
+        sc.wheel(at, STEP);
+        rolls = k;
+        sc.shot(&format!("before_{k}"));
+    }
+    sc.note("rolls", json!(rolls));
+    sc.note("step", json!(STEP));
+    let all: Vec<usize> = (0..30).collect();
+    sc.wheel(at, -100_000.0);
+    sc.run("slide.selectSlides", json!({"indices": all}));
+    sc.shot("sel");
+    for k in 1..=rolls {
+        sc.wheel(at, STEP);
+        sc.shot(&format!("sel_{k}"));
+    }
+    sc.wheel(at, -100_000.0);
+    sc.run("transition.set", json!({"kind": "push"}));
+    sc.shot("after_sel");
+    for k in 1..=rolls {
+        sc.wheel(at, STEP);
+        sc.shot(&format!("after_sel_{k}"));
+    }
+    // The one-by-one way ends with the last slide picked
+    sc.run("slide.selectSlides", json!({"indices": [29]}));
+    sc.wheel(at, -100_000.0);
+    sc.shot("after");
+    for k in 1..=rolls {
+        sc.wheel(at, STEP);
+        sc.shot(&format!("after_{k}"));
+    }
+}
+
+/// Align 8 shapes left when one of them is locked: the command moves the other seven and leaves the locked one.
+fn locked(sc: &mut Scene) {
+    blank(sc);
+    let widths = [150.0, 90.0, 200.0, 120.0, 170.0, 100.0, 140.0, 110.0];
+    let offsets = [130.0, 60.0, 180.0, 0.0, 95.0, 210.0, 30.0, 150.0];
+    let mut ids = Vec::new();
+    for k in 0..8 {
+        let color = if k % 2 == 1 { "#AEB3BA" } else { "#C9CBD0" };
+        ids.push(sc.insert("roundRect", [120.0 + offsets[k], 40.0 + k as f64 * 58.0, widths[k], 40.0], color));
+    }
+    sc.run("shape.lock", json!({"ids": [ids[5]], "locked": true}));
+    sc.run("edit.deselect", json!({}));
+    sc.note("targets", json!(ids));
+    sc.note("locked", json!(ids[5]));
+    sc.shot("before");
+    sc.run("edit.select", json!({"ids": ids}));
+    sc.run("view.tab", json!({"tab": "Shape Format"}));
+    sc.shot("sel");
+    if sc.click("Align") {
+        sc.shot("menu");
+        sc.escape();
+    }
+    let reply = sc.run("arrange.align", json!({"edge": "left", "to": "selection", "ids": ids}));
+    sc.note("reply", reply);
+    sc.shot("after_sel");
+    sc.run("edit.deselect", json!({}));
+    sc.shot("after");
+}
+
+/// Three commands on one selection: align left, space evenly top to bottom, then one fill.
+fn chain(sc: &mut Scene) {
+    blank(sc);
+    let places = [(230.0, 30.0, 150.0), (120.0, 92.0, 90.0), (310.0, 178.0, 200.0), (160.0, 250.0, 120.0), (270.0, 372.0, 170.0), (140.0, 440.0, 110.0)];
+    let mut ids = Vec::new();
+    for (k, (x, y, w)) in places.iter().enumerate() {
+        let color = if k % 2 == 1 { "#AEB3BA" } else { "#C9CBD0" };
+        ids.push(sc.insert("roundRect", [*x, *y, *w, 44.0], color));
+    }
+    sc.run("edit.deselect", json!({}));
+    sc.note("targets", json!(ids));
+    sc.shot("before");
+    sc.run("edit.select", json!({"ids": ids}));
+    sc.run("view.tab", json!({"tab": "Shape Format"}));
+    sc.shot("sel");
+    if sc.click("Align") {
+        sc.shot("menu");
+        sc.escape();
+    }
+    sc.run("arrange.align", json!({"edge": "left", "to": "selection", "ids": ids}));
+    sc.shot("a1");
+    sc.run("arrange.distribute", json!({"dir": "vertical", "to": "selection", "ids": ids}));
+    sc.shot("a2");
+    if sc.click("Shape Fill options") {
+        sc.note("fillTab", json!("Shape Format"));
+        sc.shot("fillmenu");
+        sc.escape();
+    } else {
+        sc.run("view.tab", json!({"tab": "Home"}));
+        sc.note("fillTab", json!("Home"));
+        sc.shot("a2_home");
+        if sc.click("Shape Fill options") {
+            sc.shot("fillmenu");
+            sc.escape();
+        }
+    }
+    sc.run("shape.fill", json!({"color": "#3577C9", "ids": ids}));
+    sc.shot("a3");
+    sc.run("edit.deselect", json!({}));
+    sc.shot("after");
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("output folder"));
-    let only = std::env::args().nth(2);
+    // One scene by name, or several in BULK_ONLY (comma separated), so a rerun pictures only what changed
+    let only: Option<Vec<String>> = std::env::args().nth(2).or_else(|| std::env::var("BULK_ONLY").ok()).map(|v| v.split(',').map(|s| s.trim().to_owned()).collect());
     std::fs::create_dir_all(&out).unwrap();
-    let scenes: [(&'static str, fn(&mut Scene)); 11] = [
+    let scenes: [(&'static str, fn(&mut Scene)); 15] = [
         ("stars", stars),
         ("align", align),
         ("dist", distribute),
@@ -747,10 +929,14 @@ fn main() {
         ("find", replace),
         ("icons", icons),
         ("charts", charts),
+        ("many", many),
+        ("roll", roll),
+        ("locked", locked),
+        ("chain", chain),
     ];
     let mut index = Vec::new();
     for (id, build) in scenes {
-        if only.as_deref().is_some_and(|only| only != id) {
+        if only.as_ref().is_some_and(|only| !only.iter().any(|o| o == id)) {
             continue;
         }
         let start = std::time::Instant::now();
