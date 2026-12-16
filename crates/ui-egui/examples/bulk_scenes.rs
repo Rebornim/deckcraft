@@ -33,8 +33,8 @@ type H = egui_kittest::Harness<'static, Window>;
 const W: f32 = 1600.0;
 const HT: f32 = 900.0;
 
-fn window() -> H {
-    let mut h: H = egui_kittest::Harness::builder().with_size(egui::vec2(W, HT)).wgpu().with_step_dt(1.0 / 30.0).build_eframe(move |cc| {
+fn window(size: egui::Vec2) -> H {
+    let mut h: H = egui_kittest::Harness::builder().with_size(size).wgpu().with_step_dt(1.0 / 30.0).build_eframe(move |cc| {
         let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default());
         let platform = Platform {
             install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
@@ -73,11 +73,14 @@ struct Scene {
     shots: Vec<Value>,
     log: Vec<Value>,
     info: Map<String, Value>,
+    size: egui::Vec2,
 }
 
 impl Scene {
     fn new(id: &'static str, out: &Path) -> Self {
-        Self { id, out: out.to_path_buf(), h: window(), shots: Vec::new(), log: Vec::new(), info: Map::new() }
+        // The Picture Format ribbon's Size group (Width, Height) runs past a 1600 px window: that scene gets a wider one
+        let size = if id == "width" { egui::vec2(1900.0, HT) } else { egui::vec2(W, HT) };
+        Self { id, out: out.to_path_buf(), h: window(size), shots: Vec::new(), log: Vec::new(), info: Map::new(), size }
     }
 
     fn app(&self) -> &SlideApp {
@@ -157,7 +160,7 @@ impl Scene {
             "slidesSelected": slides_selected,
             "shapes": shapes(app),
             "thumbs": thumbs(app, &ctx),
-            "controls": controls(&ctx),
+            "controls": controls(&ctx, self.size),
         });
         println!("[{}] SHOT {name}: {} shapes, slide {:?}", self.id, record["shapes"].as_array().map_or(0, Vec::len), slide);
         self.shots.push(record);
@@ -166,7 +169,7 @@ impl Scene {
     /// Clicks the control named `name` as a person would, and says whether it was there.
     fn click(&mut self, name: &str) -> bool {
         self.settle(4);
-        let Some(rect) = find(&self.h.ctx, name) else {
+        let Some(rect) = find(&self.h.ctx, name, self.size) else {
             println!("[{}] NO CONTROL {name:?}", self.id);
             return false;
         };
@@ -216,17 +219,17 @@ impl Scene {
 
     fn finish(self) -> Value {
         let files: Vec<Value> = self.shots.iter().map(|s| s["file"].clone()).collect();
-        let record = json!({"scene": self.id, "app": "deckcraft", "size": [W, HT], "info": self.info, "log": self.log, "shots": self.shots});
+        let record = json!({"scene": self.id, "app": "deckcraft", "size": [self.size.x, self.size.y], "info": self.info, "log": self.log, "shots": self.shots});
         let _ = std::fs::write(self.out.join(format!("{}.json", self.id)), serde_json::to_string_pretty(&record).unwrap_or_default());
         json!({"scene": self.id, "shots": files})
     }
 }
 
 /// Every named thing the window drew, as the access tree has it: its name, bounds and whether it is clicked.
-fn controls(ctx: &egui::Context) -> Vec<Value> {
+fn controls(ctx: &egui::Context, size: egui::Vec2) -> Vec<Value> {
     let host = WindowHost::of(ctx);
     let Some(tree) = host.access_tree_view(egui::ViewportId::ROOT) else { return Vec::new() };
-    let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(W, HT));
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
     tree.keys()
         .into_iter()
         .filter_map(|key| {
@@ -242,10 +245,10 @@ fn controls(ctx: &egui::Context) -> Vec<Value> {
 }
 
 /// The clickable control named `name` (case aside), the first one drawn.
-fn find(ctx: &egui::Context, name: &str) -> Option<Rect> {
+fn find(ctx: &egui::Context, name: &str, size: egui::Vec2) -> Option<Rect> {
     let host = WindowHost::of(ctx);
     let tree = host.access_tree_view(egui::ViewportId::ROOT)?;
-    let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(W, HT));
+    let screen = Rect::from_min_size(Pos2::ZERO, size);
     let wanted = name.to_lowercase();
     tree.keys()
         .into_iter()
@@ -493,6 +496,10 @@ fn font(sc: &mut Scene) {
     }
     sc.run("design.fonts", json!({"name": "Times / Arial"}));
     sc.shot("after");
+    // The same result seen from the Home tab, where the Font box is (the one-by-one way ends there)
+    sc.run("view.tab", json!({"tab": "Home"}));
+    sc.shot("after_home");
+    sc.run("view.tab", json!({"tab": "Design"}));
     sc.run("edit.undo", json!({}));
     // The other real way: Home › Replace Fonts, every use of the theme's font at once
     sc.run("view.tab", json!({"tab": "Home"}));
@@ -658,7 +665,9 @@ fn icons(sc: &mut Scene) {
     sc.run("view.tab", json!({"tab": "Insert"}));
     let gallery = sc.run("insert.icons", json!({}));
     let names: Vec<String> = gallery.as_array().map(|all| all.iter().filter_map(|i| i["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
-    let wanted = ["star", "heart", "home", "bell", "camera", "flag"];
+    sc.note("gallery", json!(names));
+    // Six icons the Icons sheet shows without scrolling (Arrows, Marks and Communication rows)
+    let wanted = ["star", "heart", "bell", "bookmark", "flag", "arrow-up"];
     let mut picked: Vec<String> = wanted.iter().filter(|w| names.iter().any(|n| n == *w)).map(|w| (*w).to_owned()).collect();
     for name in &names {
         if picked.len() >= 6 {
