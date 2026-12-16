@@ -379,6 +379,8 @@ fn align(sc: &mut Scene) {
     sc.note("anchor", json!(ids[3]));
     sc.shot("before");
     sc.run("edit.select", json!({"ids": ids}));
+    // Selecting does not switch tabs: the Shape Format tab is clicked after
+    sc.shot("sel_home");
     sc.run("view.tab", json!({"tab": "Shape Format"}));
     sc.shot("sel");
     if sc.click("Align") {
@@ -404,6 +406,8 @@ fn distribute(sc: &mut Scene) {
     sc.note("targets", json!(ids));
     sc.shot("before");
     sc.run("edit.select", json!({"ids": ids}));
+    // Selecting does not switch tabs: the Shape Format tab is clicked after
+    sc.shot("sel_home");
     sc.run("view.tab", json!({"tab": "Shape Format"}));
     sc.shot("sel");
     if sc.click("Align") {
@@ -468,6 +472,7 @@ fn width(sc: &mut Scene) {
     sc.note("width", json!(220.0));
     sc.shot("before");
     sc.run("edit.select", json!({"ids": targets}));
+    sc.shot("sel_home");
     sc.run("view.tab", json!({"tab": "Picture Format"}));
     sc.shot("sel");
     sc.run("shape.resize", json!({"w": 220.0, "lockAspect": true, "ids": targets}));
@@ -857,6 +862,8 @@ fn locked(sc: &mut Scene) {
     sc.note("locked", json!(ids[5]));
     sc.shot("before");
     sc.run("edit.select", json!({"ids": ids}));
+    // Selecting does not switch tabs: the Shape Format tab is clicked after
+    sc.shot("sel_home");
     sc.run("view.tab", json!({"tab": "Shape Format"}));
     sc.shot("sel");
     if sc.click("Align") {
@@ -883,6 +890,8 @@ fn chain(sc: &mut Scene) {
     sc.note("targets", json!(ids));
     sc.shot("before");
     sc.run("edit.select", json!({"ids": ids}));
+    // Selecting does not switch tabs: the Shape Format tab is clicked after
+    sc.shot("sel_home");
     sc.run("view.tab", json!({"tab": "Shape Format"}));
     sc.shot("sel");
     if sc.click("Align") {
@@ -912,12 +921,33 @@ fn chain(sc: &mut Scene) {
     sc.shot("after");
 }
 
+/// Undo an align: the eight shapes stand aligned, then one Undo puts every one back.
+fn undo(sc: &mut Scene) {
+    blank(sc);
+    let widths = [150.0, 90.0, 200.0, 120.0, 170.0, 100.0, 140.0, 110.0];
+    let offsets = [130.0, 60.0, 180.0, 0.0, 95.0, 210.0, 30.0, 150.0];
+    let mut ids = Vec::new();
+    for k in 0..8 {
+        let color = if k % 2 == 1 { "#AEB3BA" } else { "#C9CBD0" };
+        ids.push(sc.insert("roundRect", [120.0 + offsets[k], 40.0 + k as f64 * 58.0, widths[k], 40.0], color));
+    }
+    sc.run("edit.select", json!({"ids": ids}));
+    sc.run("arrange.align", json!({"edge": "left", "to": "selection", "ids": ids}));
+    sc.run("edit.deselect", json!({}));
+    sc.note("targets", json!(ids));
+    sc.shot("before");
+    sc.run("edit.undo", json!({}));
+    sc.shot("undone");
+    sc.run("edit.deselect", json!({}));
+    sc.shot("after");
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("output folder"));
     // One scene by name, or several in BULK_ONLY (comma separated), so a rerun pictures only what changed
     let only: Option<Vec<String>> = std::env::args().nth(2).or_else(|| std::env::var("BULK_ONLY").ok()).map(|v| v.split(',').map(|s| s.trim().to_owned()).collect());
     std::fs::create_dir_all(&out).unwrap();
-    let scenes: [(&'static str, fn(&mut Scene)); 15] = [
+    let scenes: [(&'static str, fn(&mut Scene)); 16] = [
         ("stars", stars),
         ("align", align),
         ("dist", distribute),
@@ -933,6 +963,7 @@ fn main() {
         ("roll", roll),
         ("locked", locked),
         ("chain", chain),
+        ("undo", undo),
     ];
     let mut index = Vec::new();
     for (id, build) in scenes {
