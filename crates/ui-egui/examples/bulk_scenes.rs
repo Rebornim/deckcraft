@@ -30,7 +30,7 @@ impl eframe::App for Window {
 
 type H = egui_kittest::Harness<'static, Window>;
 
-const W: f32 = 1440.0;
+const W: f32 = 1600.0;
 const HT: f32 = 900.0;
 
 fn window() -> H {
@@ -99,6 +99,13 @@ impl Scene {
                 Value::Null
             }
         }
+    }
+
+    /// The slide sorter, its tiles drawn large enough to read.
+    fn sorter(&mut self, zoom: f32) {
+        self.run("view.sorter", json!({}));
+        self.h.state_mut().0.ui.sorter_zoom = zoom;
+        self.settle(4);
     }
 
     fn note(&mut self, key: &str, value: Value) {
@@ -477,7 +484,7 @@ fn font(sc: &mut Scene) {
     sc.note("schemes", json!(schemes));
     let faces = sc.run("font.rescan", json!({}));
     sc.note("fonts", faces);
-    sc.run("view.sorter", json!({}));
+    sc.sorter(2.0);
     sc.run("view.tab", json!({"tab": "Design"}));
     sc.shot("before");
     if sc.click("Fonts") {
@@ -486,8 +493,18 @@ fn font(sc: &mut Scene) {
     }
     sc.run("design.fonts", json!({"name": "Times / Arial"}));
     sc.shot("after");
+    sc.run("edit.undo", json!({}));
+    // The other real way: Home › Replace Fonts, every use of the theme's font at once
+    sc.run("view.tab", json!({"tab": "Home"}));
+    sc.shot("before_home");
+    if sc.click("Replace Fonts…") {
+        sc.shot("replace_dialog");
+        sc.escape();
+    }
+    sc.run("font.replace", json!({"from": "Inter", "to": "Liberation Serif"}));
+    sc.shot("after_replace");
     sc.run("view.normal", json!({}));
-    sc.shot("after_normal");
+    sc.shot("after_replace_normal");
     sc.run("edit.undo", json!({}));
     sc.shot("before_normal");
 }
@@ -552,7 +569,7 @@ fn title_slides(sc: &mut Scene, titles: &[String]) {
 fn transitions(sc: &mut Scene) {
     let titles: Vec<String> = TITLES.iter().map(|t| (*t).to_owned()).collect();
     title_slides(sc, &titles);
-    sc.run("view.sorter", json!({}));
+    sc.sorter(2.0);
     sc.run("view.tab", json!({"tab": "Transitions"}));
     sc.shot("before");
     sc.run("slide.selectSlides", json!({"indices": (0..12).collect::<Vec<_>>()}));
@@ -573,7 +590,7 @@ fn sort(sc: &mut Scene) {
     let order = [5usize, 2, 7, 0, 4, 6, 1, 3];
     let titles: Vec<String> = order.iter().map(|n| format!("Step {}", n + 1)).collect();
     title_slides(sc, &titles);
-    sc.run("view.sorter", json!({}));
+    sc.sorter(2.6);
     sc.run("view.tab", json!({"tab": "Home"}));
     sc.shot("before");
     let mut now: Vec<usize> = order.to_vec();
@@ -626,10 +643,10 @@ fn replace(sc: &mut Scene) {
     let found = sc.run("text.find", json!({"text": "draft", "wholeWords": true}));
     sc.note("matches", found);
     sc.shot("before");
-    if sc.click("Replace") {
-        sc.shot("dialog");
-        sc.escape();
-    }
+    // Home › Replace (Ctrl+H) opens Find and Replace
+    sc.run("app.replace", json!({}));
+    sc.shot("dialog");
+    sc.escape();
     sc.run("text.replace", json!({"text": "draft", "with": "final", "wholeWords": true}));
     sc.run("edit.deselect", json!({}));
     sc.shot("after");
