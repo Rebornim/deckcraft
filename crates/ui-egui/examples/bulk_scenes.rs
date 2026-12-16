@@ -824,6 +824,9 @@ fn roll(sc: &mut Scene) {
     let all: Vec<usize> = (0..30).collect();
     sc.wheel(at, -100_000.0);
     sc.run("slide.selectSlides", json!({"indices": all}));
+    // Selecting reveals the lead slide (the last), so the grid goes back to its top before the picture
+    sc.settle(20);
+    sc.wheel(at, -100_000.0);
     sc.shot("sel");
     for k in 1..=rolls {
         sc.wheel(at, STEP);
@@ -838,6 +841,7 @@ fn roll(sc: &mut Scene) {
     }
     // The one-by-one way ends with the last slide picked
     sc.run("slide.selectSlides", json!({"indices": [29]}));
+    sc.settle(20);
     sc.wheel(at, -100_000.0);
     sc.shot("after");
     for k in 1..=rolls {
