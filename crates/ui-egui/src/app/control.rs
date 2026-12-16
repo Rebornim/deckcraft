@@ -21,8 +21,15 @@ impl SlideApp {
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         // The pointer opens the ribbon tab that holds the button of the command it acts out
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(tab) = crate::agent_aim::point(self, ctx) {
-            self.ui.tab = tab.into();
+        {
+            let aimed = crate::agent_aim::point(self, ctx);
+            if let Some(tab) = aimed.tab {
+                self.ui.tab = tab.into();
+            }
+            // The pointer's box selects the things it has taken in so far, as a person's box would
+            if let Some((command, params)) = aimed.select {
+                let _ = self.run(command, params);
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);

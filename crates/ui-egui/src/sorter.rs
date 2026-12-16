@@ -178,6 +178,14 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
             tile
         });
         app.ui.sorter_zoom = zoom as f32;
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_aim::drawn_thumbs(
+            ui.ctx(),
+            out.response.shown.iter().filter_map(|row| match row.key {
+                Key::Slide(id) => Some((u64::from(id.0), row.rect.intersect(ui.clip_rect()))),
+                Key::Section(_) => None,
+            }),
+        );
         let opener = &out.response.response;
         if let Some(index) = app.sorter.renaming.take() {
             craft::ui::contract::request_rename(ui.ctx(), opener.id, &Key::Section(index));

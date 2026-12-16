@@ -2,15 +2,17 @@
 //!
 //! The pointer does what a person would: the ribbon tab, the button, then the work on the slide. Shapes are moved,
 //! sized and turned by their own handles, text is typed at its caret, and a cell is typed in where it is drawn.
+//! A command that names many shapes or slides boxes them first, and they are selected as the box takes them in; then
+//! the button is clicked once.
 
-use craft::automation::pointer::{Stop, Work, aim};
+use craft::automation::pointer::{Stop, Work, aim, boxing};
 use craft::behavior::kurbo;
 use craft::ui::runtime::windows::WindowHost;
 use deckcraft_engine::TextSel;
 use deckcraft_geom::Xfrm;
 use deckcraft_model::{ShapeId, ShapeKind};
 use egui::{Context, Id, Pos2, Rect, Vec2, ViewportId, vec2};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::SlideApp;
 
@@ -30,6 +32,7 @@ const DIRECT: &[&str] = &[
     "shape.rotate",
     "shape.setBounds",
     "slide.duplicate",
+    "slide.selectSlides",
     "slide.go",
     "slide.move",
     "slide.notes",
@@ -41,14 +44,26 @@ const DIRECT: &[&str] = &[
     "text.set",
 ];
 
+/// Commands that only select: nothing changes when they run
+const SELECTING: [&str; 5] = ["edit.select", "edit.deselect", "edit.selectAll", "slide.selectSlides", "slide.go"];
+
 /// How far the rotate knob sits off the middle of a shape's top side on the screen: the selection box draws it
 /// three handles out (`STEM_IN_HANDLES` × `size.handle.md` in craft-draw's transform box; 8 px in every theme).
 const ROTATE_STEM: f32 = 24.0;
 
-/// Tells the agent pointer where the command it shows works now. Returns the ribbon tab to open: the one that holds the
-/// command's button, when another shows.
-pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Option<&'static str> {
+/// What the window does for the pointer this frame: the ribbon tab to open, and a selection to make.
+#[derive(Default)]
+pub(crate) struct Aimed {
+    /// The tab that holds the command's button, when another shows.
+    pub(crate) tab: Option<&'static str>,
+    /// The command that selects what the pointer's box has taken in so far.
+    pub(crate) select: Option<(&'static str, Value)>,
+}
+
+/// Tells the agent pointer where the command it shows works now.
+pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
     let mut open = None;
+    let mut select = None;
     aim(ctx, |command, params, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
         let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), label: caption(command, params), ..Work::default() };
@@ -74,13 +89,23 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Option<&'static str> {
             Some(tab.to_owned())
         });
         let mut stops = Vec::new();
+        // Many things at once: a box round them, which selects them as it goes, then the button once
+        let many = many(app, command, params);
+        if let Some(many) = &many
+            && let Some((stop, whole)) = round(app, ctx, many)
+        {
+            select = boxed(app, ctx, many, whole, boxing(ctx));
+            stops.push(stop);
+        }
         if command == "view.tab" {
             // The tab is the command's own button, even when it already shows
             stops.extend(params.get("tab").and_then(Value::as_str).map(|tab| Stop::Control(tab.to_owned())));
         }
         stops.extend(tab.map(Stop::Control));
         stops.extend(button.map(Stop::Control));
-        stops.extend(target(app, ctx, command, params));
+        if many.is_none() {
+            stops.extend(target(app, ctx, command, params));
+        }
         // No stops: the pointer finds the command's own button by its name
         work.stops = stops;
         // A shape dragged by its middle: its outline, for the pointer to carry along
@@ -89,7 +114,95 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Option<&'static str> {
         }
         Some(work)
     });
-    open
+    Aimed { tab: open, select }
+}
+
+/// The things a command names many of: the pointer boxes them before it clicks the command's button once
+enum Many {
+    Shapes(Vec<ShapeId>),
+    Slides(Vec<usize>),
+}
+
+fn many(app: &SlideApp, command: &str, params: &Value) -> Option<Many> {
+    if app.show.is_some() {
+        return None;
+    }
+    if command == "slide.selectSlides" {
+        let indices = slides_named(app, params);
+        return (indices.len() > 1).then_some(Many::Slides(indices));
+    }
+    // Moving, sizing and turning are done on a shape's own handles, text at its caret
+    let by_hand = ["shape.move", "shape.resize", "shape.rotate", "shape.setBounds", "shape.sizePosition", "arrange.nudge"];
+    if by_hand.contains(&command) || command.starts_with("text.") {
+        return None;
+    }
+    let ids = named(params);
+    (ids.len() > 1).then_some(Many::Shapes(ids))
+}
+
+/// The slides `slide.selectSlides` names, by place
+fn slides_named(app: &SlideApp, params: &Value) -> Vec<usize> {
+    let Some(state) = app.session.active() else { return Vec::new() };
+    let list = |key: &str| params.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64);
+    let by_id = list("ids").filter_map(|id| u32::try_from(id).ok()).filter_map(|id| state.doc.slides.iter().position(|slide| slide.id.0 == id));
+    let mut indices: Vec<usize> = list("indices").map(|index| index as usize).chain(by_id).filter(|index| *index < state.doc.slides.len()).collect();
+    indices.dedup();
+    indices
+}
+
+/// Where each of the things is on screen, those that are shown
+fn rects_of(app: &SlideApp, ctx: &Context, many: &Many) -> Vec<Rect> {
+    match many {
+        Many::Shapes(ids) => ids.iter().filter_map(|id| shape(app, *id)).collect(),
+        Many::Slides(indices) => indices.iter().filter_map(|index| thumb(app, ctx, Some(*index))).collect(),
+    }
+}
+
+/// The box round the things, on what they sit on (the slide, or the window for thumbnails), and the box itself
+fn round(app: &SlideApp, ctx: &Context, many: &Many) -> Option<(Stop, Rect)> {
+    let all = rects_of(app, ctx, many).into_iter().fold(Rect::NOTHING, Rect::union);
+    if !(all.is_finite() && all.is_positive()) {
+        return None;
+    }
+    let (grow, surface) = match many {
+        Many::Shapes(_) => (18.0, app.slide_rect().filter(|slide| slide.contains_rect(all)).or_else(|| app.canvas_rect())),
+        Many::Slides(_) => (8.0, None),
+    };
+    let surface = surface.unwrap_or_else(|| ctx.content_rect()).shrink(3.0);
+    let whole = all.expand(grow).intersect(surface);
+    whole.is_positive().then_some((Stop::Box(whole.left_top(), whole.right_bottom()), whole))
+}
+
+/// The selection the box has made so far: a thing is taken in once the box's corner passes its far corner (or the
+/// box's end, for one the box cannot reach)
+fn boxed(app: &SlideApp, ctx: &Context, many: &Many, whole: Rect, drawn: Option<Rect>) -> Option<(&'static str, Value)> {
+    let drawn = drawn?;
+    let state = app.session.active()?;
+    let reached = |rect: Rect| drawn.right() >= rect.right().min(whole.right()) - 0.5 && drawn.bottom() >= rect.bottom().min(whole.bottom()) - 0.5;
+    match many {
+        Many::Shapes(ids) => {
+            let mut caught: Vec<ShapeId> = ids.iter().copied().filter(|id| shape(app, *id).is_some_and(reached)).collect();
+            let mut now = state.selection.shapes.clone();
+            caught.sort_by_key(|id| id.0);
+            now.sort_by_key(|id| id.0);
+            if caught == now {
+                return None;
+            }
+            if caught.is_empty() {
+                return Some(("edit.deselect", json!({})));
+            }
+            Some(("edit.select", json!({"ids": caught.iter().map(|id| id.0).collect::<Vec<_>>()})))
+        }
+        Many::Slides(indices) => {
+            let caught: Vec<usize> = indices.iter().copied().filter(|index| thumb(app, ctx, Some(*index)).is_some_and(reached)).collect();
+            let mut now: Vec<usize> = state.selection.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
+            now.sort_unstable();
+            let mut sorted = caught.clone();
+            sorted.sort_unstable();
+            // A slide stays selected until the box takes one in
+            (!caught.is_empty() && sorted != now).then(|| ("slide.selectSlides", json!({"indices": caught})))
+        }
+    }
 }
 
 /// The name of the control a person clicks for a command, as the window names it; none for work done on the slide
@@ -390,8 +503,9 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<S
 /// place on the slide, or the shapes it works on
 fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<Stop> {
     let group = command.split('.').next().unwrap_or(command);
+    // A theme changes the whole slide: nothing on it to click
     if matches!(group, "design" | "theme") {
-        return app.slide_rect().map(|rect| Stop::Click(rect.center())).into_iter().collect();
+        return Vec::new();
     }
     if command == "slide.notes" {
         return notes(ctx).map(|rect| Stop::Click(rect.center())).into_iter().collect();
@@ -400,8 +514,18 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
         // The new slide does not exist yet: it lights up once it does
         return Vec::new();
     }
-    if matches!(group, "slide" | "transition") {
-        let index = params.get("index").and_then(Value::as_u64).map(|index| index as usize);
+    let index = params.get("index").and_then(Value::as_u64).map(|index| index as usize);
+    if group == "transition" {
+        // The selected slides take it: a slide is clicked only when the command names another one
+        let current = app.session.active().map(|state| state.selection.slide);
+        return index
+            .filter(|index| Some(*index) != current)
+            .and_then(|index| thumb(app, ctx, Some(index)))
+            .map(|rect| Stop::Click(rect.center()))
+            .into_iter()
+            .collect();
+    }
+    if group == "slide" {
         return thumb(app, ctx, index).map(|rect| Stop::Click(rect.center())).into_iter().collect();
     }
     if let (Some(x), Some(y)) = (params.get("x").and_then(Value::as_f64), params.get("y").and_then(Value::as_f64)) {
@@ -409,6 +533,16 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
         return at.map(|rect| Stop::Click(rect.left_top())).into_iter().collect();
     }
     let shapes = aimed(app, command, params);
+    // A key works on the selection: the pointer goes to it and presses nothing; a shape not selected yet is clicked
+    if command == "edit.delete" {
+        let selected = selected(app);
+        return shapes
+            .first()
+            .and_then(|id| Some((selected.contains(id), shape(app, *id)?)))
+            .map(|(chosen, rect)| if chosen { Stop::Hop(rect.center()) } else { Stop::Click(rect.center()) })
+            .into_iter()
+            .collect();
+    }
     // Grouping picks each of its shapes in turn
     let many = if command == "arrange.group" { 8 } else { 1 };
     shapes.iter().take(many).filter_map(|id| shape(app, *id)).map(|rect| Stop::Click(rect.center())).collect()
@@ -638,6 +772,10 @@ fn new_shape(app: &SlideApp, command: &str, params: &Value) -> Option<Stop> {
     if !(command == "shape.insert" || command.starts_with("insert.")) {
         return None;
     }
+    // An icon is picked from its sheet and lands where the command puts it: the pointer goes there, pressing nothing
+    if command == "insert.icon" {
+        return new_box(app, params).map(|rect| Stop::Hop(rect.center()));
+    }
     if let Some(rect) = new_box(app, params) {
         return Some(Stop::Box(rect.left_top(), rect.right_bottom()));
     }
@@ -659,6 +797,10 @@ fn new_shape(app: &SlideApp, command: &str, params: &Value) -> Option<Stop> {
 /// The shapes a command changed, once it ran: the ones it names, or the selected ones
 fn changed_shapes(app: &SlideApp, command: &str, params: &Value) -> Vec<ShapeId> {
     let group = command.split('.').next().unwrap_or(command);
+    // Selecting changes nothing
+    if SELECTING.contains(&command) {
+        return Vec::new();
+    }
     if app.show.is_some() || matches!(group, "show" | "view" | "slide" | "transition" | "design" | "theme" | "file") || command == "edit.delete" {
         return Vec::new();
     }
@@ -672,14 +814,24 @@ fn changed_shapes(app: &SlideApp, command: &str, params: &Value) -> Vec<ShapeId>
 /// What a command changed, once it ran: a new or changed slide's thumbnail, the notes, a comment's place, or its shapes
 fn changed(app: &SlideApp, ctx: &Context, command: &str, params: &Value, shapes: &[ShapeId]) -> Vec<Rect> {
     let group = command.split('.').next().unwrap_or(command);
-    if app.show.is_some() || matches!(group, "show" | "view" | "file") || command == "edit.delete" {
+    if app.show.is_some() || matches!(group, "show" | "view" | "file") || command == "edit.delete" || SELECTING.contains(&command) {
         return Vec::new();
     }
     if command == "slide.notes" {
         return notes(ctx).into_iter().collect();
     }
+    if group == "transition" && params.get("index").is_none() {
+        // Every selected slide takes it
+        let Some(state) = app.session.active() else { return Vec::new() };
+        let mut indices: Vec<usize> = state.selection.slides.iter().filter_map(|id| state.doc.slide_index(*id)).collect();
+        if indices.is_empty() {
+            indices.push(state.selection.slide);
+        }
+        return indices.into_iter().filter_map(|index| thumb(app, ctx, Some(index))).collect();
+    }
     if matches!(group, "slide" | "transition") {
-        return thumb(app, ctx, None).into_iter().collect();
+        let index = params.get("index").and_then(Value::as_u64).map(|index| index as usize);
+        return thumb(app, ctx, index).into_iter().collect();
     }
     if matches!(group, "design" | "theme") {
         return app.slide_rect().into_iter().collect();

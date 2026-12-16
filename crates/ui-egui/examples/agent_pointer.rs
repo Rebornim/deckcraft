@@ -30,8 +30,81 @@ fn connect(addr: std::net::SocketAddr, token: &str) -> automation::client::Contr
     automation::client::ControlClient::connect(addr, token).expect("signed in")
 }
 
+/// The bulk scenes' deck, built before the agent comes: nine stars among circles and squares on the first slide,
+/// eleven title slides after it. Returns the stars.
+fn bulk_deck(app: &mut SlideApp) -> Vec<u64> {
+    let run = |app: &mut SlideApp, command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
+    run(app, "slide.layout", json!({"layout": "blank"}));
+    let kinds = "sesrsersesrssress";
+    let mut stars = Vec::new();
+    for (j, kind) in kinds.chars().enumerate() {
+        let wobble = ((j * 37 + 11) % 23) as f64;
+        let size = 56.0 + wobble;
+        let x = 50.0 + (j % 6) as f64 * 145.0 + wobble;
+        let y = 50.0 + (j / 6) as f64 * 150.0 + ((j * 13) % 29) as f64;
+        let (preset, color) = match kind {
+            's' => ("star5", "#D6B04A"),
+            'e' => ("ellipse", "#9AA0A8"),
+            _ => ("roundRect", "#C5C9CF"),
+        };
+        let id = run(app, "shape.insert", json!({"preset": preset, "rect": [x, y, size, size]}))["id"].as_u64().unwrap_or(0);
+        run(app, "shape.fill", json!({"color": color, "ids": [id]}));
+        run(app, "shape.line", json!({"none": true, "ids": [id]}));
+        if kind == 's' {
+            stars.push(id);
+        }
+    }
+    let titles = [
+        "Night swim",
+        "The long table",
+        "Tide charts",
+        "Salt and stone",
+        "Morning ferry",
+        "Lantern walk",
+        "North pier",
+        "Boat sheds",
+        "Low water",
+        "Gull rock",
+        "Home port",
+    ];
+    for title in titles {
+        run(app, "slide.new", json!({"layout": "title"}));
+        let placeholder = app
+            .session
+            .active()
+            .and_then(|state| state.doc.slides.get(state.selection.slide)?.shapes.iter().find(|shape| shape.ph.is_some()).map(|shape| shape.id.0));
+        if let Some(id) = placeholder {
+            run(app, "text.set", json!({"id": id, "text": title}));
+        }
+    }
+    run(app, "slide.go", json!({"index": 0}));
+    run(app, "edit.deselect", json!({}));
+    run(app, "view.tab", json!({"tab": "Home"}));
+    stars
+}
+
+/// The bulk scenes: one command on nine stars (box them, one Fill), Push on twelve selected slides (box the grid,
+/// Push), and a run of six icons (the first two in full, then quick).
+fn bulk_calls(stars: &[u64]) -> Vec<(&'static str, serde_json::Value)> {
+    let mut calls = vec![
+        ("shape.fill", json!({"color": "#3577C9", "ids": stars})),
+        ("view.sorter", json!({})),
+        ("slide.selectSlides", json!({"indices": (0..12).collect::<Vec<_>>()})),
+        ("transition.set", json!({"kind": "push"})),
+        ("view.normal", json!({})),
+        ("slide.go", json!({"index": 11})),
+    ];
+    for (k, name) in ["star", "heart", "bell", "bookmark", "flag", "arrow-up"].iter().enumerate() {
+        calls.push(("insert.icon", json!({"name": name, "rect": [90.0 + k as f64 * 135.0, 330.0, 96.0, 96.0]})));
+    }
+    calls
+}
+
 fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).expect("output folder"));
+    let bulk = std::env::args().nth(2).as_deref() == Some("bulk");
+    let stars = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let made = stars.clone();
     std::fs::create_dir_all(&out).unwrap();
     let dir = out.join("settings");
     let _ = std::fs::remove_dir_all(&dir);
@@ -61,10 +134,15 @@ fn main() {
                 Agents::new(Some(link), "DeckCraft trial".into(), AgentSwitch::fixed(true, true), AgentSettings::default(), Box::new(|_| Ok(())));
             app.with_agents(agents.with_default_folder(Some(folder)));
             app.session.execute("file.new", &json!({})).ok();
+            if bulk {
+                *made.lock().unwrap() = bulk_deck(&mut app);
+            }
             Window(app)
         });
+    // The recorder machine lacks fonts for a few glyphs (the sorter's star): draw boxes instead of stopping
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     h.run_steps(20);
-    let calls = vec![
+    let old = vec![
         ("slide.new", json!({})),
         ("shape.insert", json!({"preset": "ellipse", "rect": [300.0, 160.0, 260.0, 220.0]})),
         ("shape.fill", json!({"color": "#f26b1d"})),
@@ -124,17 +202,23 @@ fn main() {
         ("show.end", json!({})),
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
+    let calls = if bulk { bulk_calls(&stars.lock().unwrap()) } else { old };
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
+    let every = if bulk { 1 } else { 2 };
     let save = |frame: usize| {
-        if frame % 2 == 0 {
+        if frame % every == 0 {
             let picture = cell.borrow_mut().render().unwrap();
             image::DynamicImage::ImageRgba8(picture).to_rgb8().save(out.join(format!("play-{frame:04}.jpg"))).unwrap();
         }
     };
     session.run(
-        || cell.borrow_mut().step(),
+        || {
+            let mut h = cell.borrow_mut();
+            h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            h.step();
+        },
         |reply| {
             if let Some((command, reply)) = reply {
                 println!("REPLY f{frame:04} {command}: {}", reply.map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
@@ -145,20 +229,22 @@ fn main() {
             frame += 1;
         },
     );
-    for _ in 0..45 {
+    for _ in 0..if bulk { 120 } else { 45 } {
         cell.borrow_mut().step();
         save(frame);
         frame += 1;
     }
     for play in pointer::played(&h.ctx) {
         println!(
-            "PLAYED {:20} label={:24} buttons={} places={} {:.2}s #{}",
+            "PLAYED {:20} label={:24} buttons={} places={} boxes={} {:.2}s #{}{}",
             play.command,
             play.label,
             play.buttons.len(),
             play.places,
+            play.boxes,
             play.seconds,
-            play.count
+            play.count,
+            if play.quick { " quick" } else { "" }
         );
     }
 }
