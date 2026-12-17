@@ -212,7 +212,7 @@ fn main() {
     let mut frame = 0;
     let every = if bulk { 1 } else { 2 };
     let save = |frame: usize| {
-        if frame % every == 0 {
+        if frame.is_multiple_of(every) {
             let picture = cell.borrow_mut().render().unwrap();
             image::DynamicImage::ImageRgba8(picture).to_rgb8().save(out.join(format!("play-{frame:04}.jpg"))).unwrap();
         }

@@ -214,12 +214,6 @@ impl Scene {
         find(&self.h.ctx, name, self.size)
     }
 
-    /// The shapes of the current slide, top level, in drawing order.
-    fn shape_ids(&self) -> Vec<u32> {
-        let Some(state) = self.app().session.active() else { return Vec::new() };
-        state.doc.slides.get(state.selection.slide).map(|slide| slide.shapes.iter().map(|shape| shape.id.0).collect()).unwrap_or_default()
-    }
-
     /// The placeholders of the current slide.
     fn placeholders(&self) -> Vec<u32> {
         let Some(state) = self.app().session.active() else { return Vec::new() };
@@ -567,11 +561,11 @@ fn empties(sc: &mut Scene) {
     }
     sc.note("slides", json!(per_slide));
     sc.run("view.tab", json!({"tab": "Home"}));
-    for k in 0..layouts.len() {
+    for (k, slide) in per_slide.iter().enumerate() {
         sc.run("slide.go", json!({"index": k}));
         sc.run("edit.deselect", json!({}));
         sc.shot(&format!("s{k}_before"));
-        let empty = per_slide[k]["empty"].clone();
+        let empty = slide["empty"].clone();
         sc.run("edit.select", json!({"ids": empty}));
         sc.shot(&format!("s{k}_sel"));
         sc.run("edit.delete", json!({"ids": empty}));
