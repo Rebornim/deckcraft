@@ -5,7 +5,7 @@
 //! A command that names many shapes or slides boxes them first, and they are selected as the box takes them in; then
 //! the button is clicked once.
 
-use craft::automation::pointer::{Stop, Work, aim, boxing, now_at};
+use craft::automation::pointer::{Keys, Stop, Work, aim, boxing, note, noted};
 use craft::behavior::kurbo;
 use craft::ui::runtime::windows::WindowHost;
 use deckcraft_engine::TextSel;
@@ -66,7 +66,13 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
     let mut select = None;
     aim(ctx, |command, params, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
-        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), label: caption(command, params), ..Work::default() };
+        let mut work = Work {
+            accent: Some(accent),
+            canvas: app.canvas_rect(),
+            label: caption(command, params),
+            keys: keys(command).map(Keys::new),
+            ..Work::default()
+        };
         let opened = Id::unique("agent pointer opened tab");
         if ran {
             ctx.data_mut(|data| data.remove::<(String, String)>(opened));
@@ -405,14 +411,28 @@ fn view_caption(command: &str, params: &Value) -> Option<String> {
         }
         "view.pane" => text("pane").map_or_else(|| "Close pane".to_owned(), |pane| format!("{} pane", sentence(&words(pane)))),
         "text.insert" | "text.set" => format!("Type “{}”", clip(text("text")?)),
-        // Keys a person would press: the key is named
-        "edit.delete" => "Delete (Del)".to_owned(),
-        "text.exit" => "Stop editing (Esc)".to_owned(),
-        "show.end" | "show.cancel" => "End show (Esc)".to_owned(),
+        // The keys a person would press show beside the pointer
+        "edit.delete" => "Delete".to_owned(),
+        "text.exit" => "Stop editing".to_owned(),
+        "show.end" | "show.cancel" => "End show".to_owned(),
         "show.next" => "Next slide".to_owned(),
         "show.previous" => "Previous slide".to_owned(),
         _ => return None,
     })
+}
+
+/// The key a person presses for a command, shown beside the pointer
+fn keys(command: &str) -> Option<&'static str> {
+    Some(match command {
+        "edit.delete" => "Del",
+        "text.exit" | "show.end" | "show.cancel" => "Esc",
+        _ => return None,
+    })
+}
+
+/// A click where the work is, or the pointer stays put when it is not on screen: never another place instead
+fn found(at: Option<Pos2>, what: &str) -> Vec<Stop> {
+    vec![at.map_or_else(|| Stop::Missing(what.to_owned()), Stop::Click)]
 }
 
 fn insert_caption(command: &str, params: &Value) -> Option<String> {
@@ -506,11 +526,11 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<S
         let centre = ctx.content_rect().center();
         return vec![match command {
             "show.next" | "show.previous" => Stop::Click(centre),
-            _ => Stop::Hop(now_at(ctx).0.unwrap_or(centre)),
+            _ => Stop::Stay,
         }];
     }
     if command == "view.pane" && params.get("pane").is_some_and(Value::is_null) {
-        return pane_close(ctx).map(Stop::Click).into_iter().collect();
+        return found(pane_close(ctx), "the pane's Close button");
     }
     if group == "show" || group == "view" || command == "file.new" {
         return Vec::new();
@@ -536,7 +556,7 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
         return Vec::new();
     }
     if command == "slide.notes" {
-        return notes(ctx).map(|rect| Stop::Click(rect.center())).into_iter().collect();
+        return found(notes(ctx).map(|rect| rect.center()), "the speaker notes");
     }
     if command == "slide.new" {
         // The new slide does not exist yet: it lights up once it does
@@ -554,7 +574,7 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
             .collect();
     }
     if group == "slide" {
-        return thumb(app, ctx, index).map(|rect| Stop::Click(rect.center())).into_iter().collect();
+        return found(thumb(app, ctx, index).map(|rect| rect.center()), "the slide's thumbnail");
     }
     if let (Some(x), Some(y)) = (params.get("x").and_then(Value::as_f64), params.get("y").and_then(Value::as_f64)) {
         let at = on_screen(app, x, y, 0.0, 0.0).or_else(|| on_screen(app, x, y, 1.0, 1.0));
@@ -566,7 +586,10 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
         return Vec::new();
     }
     // Delete is pressed on the shape it removes, which goes only once the pointer is there
-    shapes.first().and_then(|id| shape(app, *id)).map(|rect| Stop::Click(rect.center())).into_iter().collect()
+    match shapes.first() {
+        Some(id) => found(shape(app, *id).map(|rect| rect.center()), "the shape"),
+        None => Vec::new(),
+    }
 }
 
 /// The shapes a command works on: the ones it names, or the selected ones
@@ -721,11 +744,11 @@ fn outline(app: &SlideApp, id: ShapeId) -> Option<Vec<Pos2>> {
 fn text_target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<Stop> {
     let Some(state) = app.session.active() else { return Vec::new() };
     if params.get("notes").and_then(Value::as_bool) == Some(true) {
-        return notes(ctx).map(|rect| Stop::Click(rect.center())).into_iter().collect();
+        return found(notes(ctx).map(|rect| rect.center()), "the speaker notes");
     }
     let current = state.selection.text.as_ref().filter(|text| !text.notes).map(|text| (text.shape, text.cell, text.caret));
     let id = named(params).first().copied().or(current.map(|(id, ..)| id)).or_else(|| state.selection.shapes.first().copied());
-    let Some(id) = id else { return Vec::new() };
+    let Some(id) = id else { return vec![Stop::Missing("the text".to_owned())] };
     let cell = cell_param(params).or(current.and_then(|(_, cell, _)| cell));
     let stop = match command {
         "text.set" if cell.is_some() => cell.and_then(|(row, col)| cell_centre(app, id, row, col)).map(Stop::Click),
@@ -898,34 +921,33 @@ fn changed(app: &SlideApp, ctx: &Context, command: &str, params: &Value, shapes:
     shapes.iter().filter_map(|id| shape(app, *id)).collect()
 }
 
-/// Notes where the slide thumbnails are drawn, by slide id
+/// Notes where the slide thumbnails are drawn, by slide id: one not drawn now is not there for the pointer
 pub(crate) fn drawn_thumbs(ctx: &Context, shown: impl Iterator<Item = (u64, Rect)>) {
-    let shown: Vec<(u64, Rect)> = shown.filter(|(_, rect)| rect.is_positive()).collect();
-    ctx.data_mut(|data| data.insert_temp(Id::unique("agent pointer thumbs"), shown));
+    for (id, rect) in shown.filter(|(_, rect)| rect.is_positive()) {
+        note(ctx, ("thumb", id), rect);
+    }
 }
 
 /// Notes where the speaker notes box is drawn
 pub(crate) fn drawn_notes(ctx: &Context, rect: Rect) {
-    ctx.data_mut(|data| data.insert_temp(Id::unique("agent pointer notes"), rect));
+    note(ctx, "notes", rect);
 }
 
 /// Notes where the task pane's body is drawn this frame
 pub(crate) fn drawn_pane(ctx: &Context, rect: Rect) {
-    let frame = ctx.cumulative_frame_nr();
-    ctx.data_mut(|data| data.insert_temp(Id::unique("agent pointer pane"), (frame, rect)));
+    note(ctx, "pane", rect);
 }
 
+/// The speaker notes box, while it is drawn
 fn notes(ctx: &Context) -> Option<Rect> {
-    ctx.data(|data| data.get_temp::<Rect>(Id::unique("agent pointer notes"))).filter(|rect| rect.is_positive())
+    noted(ctx, "notes").filter(|rect| rect.is_positive())
 }
 
 /// The task pane's body, while it is open
 fn pane_body(ctx: &Context) -> Option<Rect> {
-    let (frame, body) = ctx.data(|data| data.get_temp::<(u64, Rect)>(Id::unique("agent pointer pane")))?;
-    // A pane drawn more than a few frames ago is closed already
     // The pane's body runs on past the window's bottom: the part on screen
-    let body = body.intersect(ctx.content_rect());
-    (ctx.cumulative_frame_nr().saturating_sub(frame) <= 3 && body.is_positive()).then_some(body)
+    let body = noted(ctx, "pane")?.intersect(ctx.content_rect());
+    body.is_positive().then_some(body)
 }
 
 /// The task pane's Close button: the control named Close in the pane's title row, above its body
@@ -946,9 +968,7 @@ fn pane_close(ctx: &Context) -> Option<Pos2> {
 fn thumb(app: &SlideApp, ctx: &Context, index: Option<usize>) -> Option<Rect> {
     let state = app.session.active()?;
     let slide = state.doc.slides.get(index.unwrap_or(state.selection.slide))?;
-    let id = u64::from(slide.id.0);
-    let shown = ctx.data(|data| data.get_temp::<Vec<(u64, Rect)>>(Id::unique("agent pointer thumbs")))?;
-    shown.into_iter().find(|(key, _)| *key == id).map(|(_, rect)| rect)
+    noted(ctx, ("thumb", u64::from(slide.id.0)))
 }
 
 /// Where the slide shows the box `[x, y, w, h]` in points
