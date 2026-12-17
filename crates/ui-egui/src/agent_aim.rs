@@ -923,7 +923,9 @@ fn notes(ctx: &Context) -> Option<Rect> {
 fn pane_body(ctx: &Context) -> Option<Rect> {
     let (frame, body) = ctx.data(|data| data.get_temp::<(u64, Rect)>(Id::unique("agent pointer pane")))?;
     // A pane drawn more than a few frames ago is closed already
-    (ctx.cumulative_frame_nr().saturating_sub(frame) <= 3).then_some(body)
+    // The pane's body runs on past the window's bottom: the part on screen
+    let body = body.intersect(ctx.content_rect());
+    (ctx.cumulative_frame_nr().saturating_sub(frame) <= 3 && body.is_positive()).then_some(body)
 }
 
 /// The task pane's Close button: the control named Close in the pane's title row, above its body
