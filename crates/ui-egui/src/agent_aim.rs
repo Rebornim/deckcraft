@@ -5,7 +5,7 @@
 //! A command that names many shapes or slides boxes them first, and they are selected as the box takes them in; then
 //! the button is clicked once.
 
-use craft::automation::pointer::{Stop, Work, aim, boxing};
+use craft::automation::pointer::{Stop, Work, aim, boxing, now_at};
 use craft::behavior::kurbo;
 use craft::ui::runtime::windows::WindowHost;
 use deckcraft_engine::TextSel;
@@ -73,6 +73,17 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
             let shapes = changed_shapes(app, command, params);
             work.outlines = shapes.iter().filter_map(|id| outline(app, *id)).collect();
             work.changed = changed(app, ctx, command, params, &shapes);
+            // A new thing, even one made of many shapes, is one thing: the pointer goes to it
+            if command == "shape.insert" || command.starts_with("insert.") {
+                let whole = work.changed.iter().fold(Rect::NOTHING, |all, rect| all.union(*rect));
+                work.changed = whole.is_positive().then_some(whole).into_iter().collect();
+            }
+            // The pointer ends where the hand would be: on the caret, the cell, the handle it dragged, the pane
+            if let Some(at) = ends_at(app, ctx, command, params) {
+                work.changed = vec![Rect::from_center_size(at, Vec2::splat(2.0))];
+            } else if matches!(command, "text.exit" | "show.end" | "show.cancel") {
+                work.changed.clear();
+            }
             return Some(work);
         }
         // The tab that holds its button, the button, then where the work lands: the box of a new shape is dragged out.
@@ -89,6 +100,10 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
             Some(tab.to_owned())
         });
         let mut stops = Vec::new();
+        // Grouping picks each of its shapes in turn, then presses Group
+        if command == "arrange.group" {
+            stops.extend(aimed(app, command, params).iter().take(8).filter_map(|id| shape(app, *id)).map(|rect| Stop::Click(rect.center())));
+        }
         // Many things at once: a box round them, which selects them as it goes, then the button once
         let many = many(app, command, params);
         if let Some(many) = &many
@@ -132,7 +147,7 @@ fn many(app: &SlideApp, command: &str, params: &Value) -> Option<Many> {
         return (indices.len() > 1).then_some(Many::Slides(indices));
     }
     // Moving, sizing and turning are done on a shape's own handles, text at its caret
-    let by_hand = ["shape.move", "shape.resize", "shape.rotate", "shape.setBounds", "shape.sizePosition", "arrange.nudge"];
+    let by_hand = ["shape.move", "shape.resize", "shape.rotate", "shape.setBounds", "shape.sizePosition", "arrange.nudge", "arrange.group"];
     if by_hand.contains(&command) || command.starts_with("text.") {
         return None;
     }
@@ -233,9 +248,15 @@ fn button(app: &SlideApp, command: &str, params: &Value) -> Option<String> {
         "show.start" | "show.fromStart" => "Play from Start",
         "show.fromCurrent" => "Play from Current Slide",
         "view.pane" => match text("pane") {
-            Some("selection") if formatting => "Selection Pane",
-            Some("selection") => "Arrange",
+            Some("selection") => "Selection Pane",
             _ => return None,
+        },
+        "format.align" => match text("align") {
+            Some("left") => "Align Left",
+            Some("center") => "Center",
+            Some("right") => "Align Right",
+            Some("justify") => "Justify",
+            _ => return Some(String::new()),
         },
         "arrange.align"
         | "arrange.bringForward"
@@ -367,6 +388,7 @@ fn shape_caption(command: &str, params: &Value) -> Option<String> {
         "shape.effects" => effect(params),
         "format.size" => format!("Font size {}", amount(number(params, "size")?)),
         "arrange.align" => format!("Align {}", text("edge")?),
+        "format.align" => format!("Align {}", text("align")?),
         _ => return None,
     })
 }
@@ -386,7 +408,9 @@ fn view_caption(command: &str, params: &Value) -> Option<String> {
         // Keys a person would press: the key is named
         "edit.delete" => "Delete (Del)".to_owned(),
         "text.exit" => "Stop editing (Esc)".to_owned(),
-        "show.end" => "End show (Esc)".to_owned(),
+        "show.end" | "show.cancel" => "End show (Esc)".to_owned(),
+        "show.next" => "Next slide".to_owned(),
+        "show.previous" => "Previous slide".to_owned(),
         _ => return None,
     })
 }
@@ -477,9 +501,13 @@ fn clip(text: &str) -> String {
 /// Where a command works, after its button
 fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<Stop> {
     let group = command.split('.').next().unwrap_or(command);
-    // A slide show fills the screen: its work is the slide on show
+    // A slide show fills the screen: a click on it moves the show on; a key is pressed where the pointer is
     if app.show.is_some() {
-        return vec![Stop::Click(ctx.content_rect().center())];
+        let centre = ctx.content_rect().center();
+        return vec![match command {
+            "show.next" | "show.previous" => Stop::Click(centre),
+            _ => Stop::Hop(now_at(ctx).0.unwrap_or(centre)),
+        }];
     }
     if command == "view.pane" && params.get("pane").is_some_and(Value::is_null) {
         return pane_close(ctx).map(Stop::Click).into_iter().collect();
@@ -533,19 +561,12 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
         return at.map(|rect| Stop::Click(rect.left_top())).into_iter().collect();
     }
     let shapes = aimed(app, command, params);
-    // A key works on the selection: the pointer goes to it and presses nothing; a shape not selected yet is clicked
-    if command == "edit.delete" {
-        let selected = selected(app);
-        return shapes
-            .first()
-            .and_then(|id| Some((selected.contains(id), shape(app, *id)?)))
-            .map(|(chosen, rect)| if chosen { Stop::Hop(rect.center()) } else { Stop::Click(rect.center()) })
-            .into_iter()
-            .collect();
+    // Grouping picked its shapes before its button
+    if command == "arrange.group" {
+        return Vec::new();
     }
-    // Grouping picks each of its shapes in turn
-    let many = if command == "arrange.group" { 8 } else { 1 };
-    shapes.iter().take(many).filter_map(|id| shape(app, *id)).map(|rect| Stop::Click(rect.center())).collect()
+    // Delete is pressed on the shape it removes, which goes only once the pointer is there
+    shapes.first().and_then(|id| shape(app, *id)).map(|rect| Stop::Click(rect.center())).into_iter().collect()
 }
 
 /// The shapes a command works on: the ones it names, or the selected ones
@@ -720,7 +741,7 @@ fn text_target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> 
         // Typing and formatting happen at the caret the text has now
         _ => {
             let now = current.filter(|(on, ..)| *on == id).map(|(_, _, caret)| caret);
-            caret(app, id, cell, now).map(Stop::Click)
+            caret(app, id, cell, now).map(if command == "text.insert" { Stop::Hop } else { Stop::Click })
         }
     };
     stop.or_else(|| shape(app, id).map(|rect| Stop::Click(rect.center()))).into_iter().collect()
@@ -759,11 +780,11 @@ fn cell_centre(app: &SlideApp, id: ShapeId, row: usize, col: usize) -> Option<Po
     at.is_finite().then_some(at)
 }
 
-/// A click on the slide just off the text box `rect`, below it where the slide has room, else above it
+/// A click on the slide clear of the text box `rect`, below it where the slide has room, else above it
 fn off_text(app: &SlideApp, rect: Rect) -> Option<Pos2> {
     let slide = app.slide_rect()?;
-    let below = rect.center_bottom() + vec2(0.0, 24.0);
-    let above = rect.center_top() - vec2(0.0, 24.0);
+    let below = rect.center_bottom() + vec2(0.0, 48.0);
+    let above = rect.center_top() - vec2(0.0, 48.0);
     [below, above].into_iter().find(|at| slide.shrink(4.0).contains(*at))
 }
 
@@ -792,6 +813,39 @@ fn new_shape(app: &SlideApp, command: &str, params: &Value) -> Option<Stop> {
         }
         None => Stop::Click(slide.center()),
     })
+}
+
+/// Where the pointer ends once a command ran, when that is a point and not the middle of what changed: the caret after
+/// typing, the cell typed in, the handle a resize dragged, the pane that opened, the show that started
+fn ends_at(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Pos2> {
+    match command {
+        "show.start" | "show.fromStart" | "show.fromCurrent" => app.show.as_ref().map(|_| ctx.content_rect().center()),
+        "view.pane" if params.get("pane").is_some_and(Value::is_string) => pane_body(ctx).map(|body| body.center()),
+        "shape.resize" | "shape.setBounds" | "shape.sizePosition" => {
+            let has = |key: &str| params.get(key).and_then(Value::as_f64).is_some();
+            // A size kept in proportion changes both sides: its corner is dragged
+            let locked = params.get("lockAspect").and_then(Value::as_bool).unwrap_or(false) && (has("w") || has("h"));
+            let handle = match (has("w") || locked, has("h") || locked) {
+                (true, true) => (1.0, 1.0),
+                (true, false) => (1.0, 0.5),
+                (false, true) => (0.5, 1.0),
+                (false, false) => return None,
+            };
+            let id = *aimed(app, command, params).first()?;
+            grip(app, &xfrm(app, id)?, handle)
+        }
+        _ if command.starts_with("text.") && command != "text.exit" => {
+            let state = app.session.active()?;
+            let text = state.selection.text.as_ref().filter(|text| !text.notes);
+            if let Some((row, col)) = cell_param(params) {
+                let id = named(params).first().copied().or(text.map(|text| text.shape)).or_else(|| state.selection.shapes.first().copied())?;
+                return cell_centre(app, id, row, col);
+            }
+            let text = text?;
+            caret(app, text.shape, text.cell, Some(text.caret))
+        }
+        _ => None,
+    }
 }
 
 /// The shapes a command changed, once it ran: the ones it names, or the selected ones
@@ -865,13 +919,16 @@ fn notes(ctx: &Context) -> Option<Rect> {
     ctx.data(|data| data.get_temp::<Rect>(Id::unique("agent pointer notes"))).filter(|rect| rect.is_positive())
 }
 
-/// The task pane's Close button: the control named Close in the pane's title row, above its body
-fn pane_close(ctx: &Context) -> Option<Pos2> {
+/// The task pane's body, while it is open
+fn pane_body(ctx: &Context) -> Option<Rect> {
     let (frame, body) = ctx.data(|data| data.get_temp::<(u64, Rect)>(Id::unique("agent pointer pane")))?;
     // A pane drawn more than a few frames ago is closed already
-    if ctx.cumulative_frame_nr().saturating_sub(frame) > 3 {
-        return None;
-    }
+    (ctx.cumulative_frame_nr().saturating_sub(frame) <= 3).then_some(body)
+}
+
+/// The task pane's Close button: the control named Close in the pane's title row, above its body
+fn pane_close(ctx: &Context) -> Option<Pos2> {
+    let body = pane_body(ctx)?;
     let title = Rect::from_min_max(body.left_top() - Vec2::new(0.0, 48.0), body.right_top() + Vec2::new(0.0, 8.0));
     let host = WindowHost::of(ctx);
     let tree = host.access_tree_view(ViewportId::ROOT)?;
@@ -949,6 +1006,7 @@ const TAB_OF: &[(&str, &str)] = &[
     ("edit.pasteText", "Home"),
     ("font.replace", "Home"),
     ("font.rescan", "Home"),
+    ("format.align", "Home"),
     ("format.alignCenter", "Home"),
     ("format.alignLeft", "Home"),
     ("format.alignRight", "Home"),

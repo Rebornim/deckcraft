@@ -142,41 +142,39 @@ fn main() {
     // The recorder machine lacks fonts for a few glyphs (the sorter's star): draw boxes instead of stopping
     h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
     h.run_steps(20);
+    // The tester's 61-step tour (pointer-report-bulk2), in its order, with what it found wrong
     let old = vec![
-        ("slide.new", json!({})),
-        ("shape.insert", json!({"preset": "ellipse", "rect": [300.0, 160.0, 260.0, 220.0]})),
-        ("shape.fill", json!({"color": "#f26b1d"})),
-        ("insert.textBox", json!({"rect": [330.0, 240.0, 200.0, 60.0], "text": "Night swim"})),
-        ("format.bold", json!({})),
-        ("slide.duplicate", json!({})),
-        // A run of the same command: one click on its button, then each new box is dragged out
-        ("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 120.0, 80.0]})),
-        ("shape.insert", json!({"preset": "rect", "rect": [240.0, 80.0, 120.0, 80.0]})),
-        ("shape.insert", json!({"preset": "rect", "rect": [400.0, 80.0, 120.0, 80.0]})),
-        ("shape.insert", json!({"preset": "rect", "rect": [560.0, 80.0, 120.0, 80.0]})),
-        ("shape.fill", json!({"color": "#2f7de0"})),
-        // Commands on other ribbon tabs: the pointer opens the tab first
-        ("transition.set", json!({"kind": "fade"})),
-        ("format.bold", json!({})),
-        // The tester's failing steps (pointer-report-build5): tabs, handles, values, text, tables, views, panes, show
-        ("slide.new", json!({"layout": "titleOnly"})),
+        ("file.new", json!({})),
         ("view.tab", json!({"tab": "Insert"})),
+        // The Home tab, not the toolbar's Home in the top corner
+        ("slide.new", json!({"layout": "titleOnly"})),
+        ("slide.go", json!({"index": 1})),
+        // Each insert appears only once the pointer lands
         ("shape.insert", json!({"preset": "roundRect", "rect": [200.0, 160.0, 220.0, 140.0]})),
+        ("shape.fill", json!({"color": "#2f7de0"})),
         ("shape.line", json!({"color": "#ffffff", "width": 3.0})),
+        ("shape.effects", json!({"shadow": "outer"})),
         ("shape.rotate", json!({"by": 15.0})),
-        ("shape.resize", json!({"w": 300.0, "h": 170.0})),
         ("shape.move", json!({"dx": -90.0})),
+        // The corner handle, dragged
+        ("shape.resize", json!({"w": 300.0, "h": 170.0})),
+        ("format.bold", json!({})),
+        ("format.italic", json!({})),
         ("format.size", json!({"size": 32.0})),
         ("format.color", json!({"color": "#ffd166"})),
-        ("format.alignRight", json!({})),
+        // Home, Align Right, the box
+        ("format.align", json!({"align": "right"})),
         ("insert.textBox", json!({"rect": [520.0, 300.0, 260.0, 60.0], "text": "Night swim"})),
+        // The caret, the typing, a sweep, a click clear of the box
         ("text.edit", json!({"end": true})),
         ("text.insert", json!({"text": " tonight"})),
         ("text.selectAll", json!({})),
         ("format.underline", json!({})),
         ("text.exit", json!({})),
         ("shape.insert", json!({"preset": "star5", "rect": [600.0, 60.0, 90.0, 90.0]})),
+        ("insert.icon", json!({"name": "heart", "rect": [720.0, 60.0, 72.0, 72.0]})),
         ("arrange.align", json!({"edge": "right"})),
+        // Each member, then Group; Ungroup's button, then the group
         ("edit.selectAll", json!({})),
         ("arrange.group", json!({})),
         ("arrange.ungroup", json!({})),
@@ -186,20 +184,26 @@ fn main() {
         ("table.style", json!({"style": "medium2-accent2"})),
         ("insert.chart", json!({"type": "column", "rect": [500.0, 100.0, 360.0, 260.0]})),
         ("chart.options", json!({"title": "Tickets"})),
+        // One landing, not four stops
+        ("insert.smartArt", json!({"kind": "cycle"})),
         ("design.variant", json!({"index": 1})),
         ("transition.set", json!({"kind": "push"})),
-        ("animation.set", json!({"effect": "fly"})),
         ("view.zoomIn", json!({})),
         ("view.fit", json!({})),
-        // The slide sorter draws "★", which the recorder machine has no font for
-        //         ("view.sorter", json!({})),
         ("view.normal", json!({})),
+        // Its own button, then the pane
         ("view.pane", json!({"pane": "selection"})),
         ("view.pane", json!({"pane": null})),
         ("view.gridlines", json!({"on": true})),
+        ("view.gridlines", json!({"on": false})),
+        // Delete: on the star first, then it goes
+        ("shape.insert", json!({"preset": "star5", "rect": [600.0, 330.0, 90.0, 90.0]})),
         ("edit.delete", json!({})),
+        // No hidden thumbnail, a click on the show, then Esc
         ("show.start", json!({})),
+        ("show.next", json!({})),
         ("show.end", json!({})),
+        // The error, where the pointer is
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
     let calls = if bulk { bulk_calls(&stars.lock().unwrap()) } else { old };
