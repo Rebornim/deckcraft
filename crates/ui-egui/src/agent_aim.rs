@@ -92,13 +92,14 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
         // The way is decided as the show starts and kept to its end: the stops must not change on the way
         let key = Id::unique(("deckcraft agent route", command, params.to_string(), run_count(ctx)));
         close_last(ctx, Some(key));
-        // A route last seen a moment ago is this show's; an older one, an earlier show of the same command
-        let pass = ctx.cumulative_pass_nr();
+        // A route seen a moment ago is this show's (a click it queued holds the window's requests for a few passes);
+        // one not seen for longer belongs to an earlier show of the same command
+        let now = ctx.input(|input| input.time);
         let mut route = ctx
             .data(|data| data.get_temp::<Route>(key))
-            .filter(|route| pass.saturating_sub(route.pass) <= 3)
+            .filter(|route| now - route.seen < 0.4)
             .unwrap_or_else(|| plan_route(app, ctx, command, params));
-        route.pass = pass;
+        route.seen = now;
         route.key = Some(key);
         work.label = route.label.clone();
         let mut stops = Vec::new();
@@ -226,8 +227,8 @@ struct Route {
     tabbed: bool,
     opened: bool,
     closed: bool,
-    /// The pass it was last seen in, and the show it belongs to
-    pass: u64,
+    /// The input time it was last seen at, and the show it belongs to
+    seen: f64,
     key: Option<Id>,
     /// The command and its values it is the way of, and the caption it had as its show began
     of: (String, String),
