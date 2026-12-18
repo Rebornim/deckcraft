@@ -30,6 +30,8 @@ pub(super) enum Check {
     ShowAt(usize),
     /// An ink tool (true) or the select tool
     Ink(bool),
+    /// More documents are open than this many, and the File view is closed
+    Opened(usize),
 }
 
 /// Where a step works on the selected shape
@@ -79,7 +81,7 @@ impl Plan {
 }
 
 /// Commands the window has no control for: they run as they are, with the pointer looking at what changed
-const NO_UI: [&str; 6] = ["animation.clear", "chart.options", "file.new", "slide.rename", "chart.data", "shape.smoothCorners"];
+const NO_UI: [&str; 5] = ["animation.clear", "chart.options", "slide.rename", "chart.data", "shape.smoothCorners"];
 
 /// Whether a command that [`super::ROUTES`] has a kind for is done here for these values
 pub(super) fn first(command: &str, params: &Value) -> bool {
@@ -142,6 +144,7 @@ pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
         Check::Show(on) => app.show.is_some() == *on,
         Check::ShowAt(slide) => app.show.as_ref().is_some_and(|show| show.state.slide == *slide),
         Check::Ink(ink) => matches!(app.session.tool.kind, deckcraft_engine::ToolKind::Ink { .. }) == *ink,
+        Check::Opened(before) => app.session.documents().len() > *before && !app.backstage_open(),
     }
 }
 
@@ -226,8 +229,19 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
         "design" => design(app, ctx, command, p),
         "comment" => comments(app, command, p),
         "guide" => guides(app, command, p),
+        "file" => file(app, command, p),
         _ => None,
     }
+}
+
+/// File, New, and the theme's tile (or the blank one)
+fn file(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    if command != "file.new" || !only(p, &["theme"]) {
+        return None;
+    }
+    let tile = p.get("theme").and_then(Value::as_str).filter(|theme| !theme.is_empty()).unwrap_or("Blank Presentation");
+    let steps = vec![Step::click(At::Tab("File")), Step::click(At::Nth("New".to_owned(), 0)), item(tile)];
+    Plan::ui(steps, Check::Opened(app.session.documents().len()))
 }
 
 fn editing(app: &SlideApp) -> bool {
