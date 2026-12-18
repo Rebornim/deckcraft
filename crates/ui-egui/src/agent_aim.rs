@@ -64,6 +64,7 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
             }
             return Some(work);
         }
+        work.whole = true;
         work.stops = live::stops(app, ctx);
         if work.stops.is_empty() {
             work.stops = vec![Stop::Stay];

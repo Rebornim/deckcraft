@@ -183,6 +183,8 @@ enum At {
     Check(String),
     /// The edited text's place `[paragraph, character]`
     InText(usize, usize),
+    /// The table size picker's square for `(rows, columns)`
+    Grid(usize, usize),
 }
 
 /// What a step does there
@@ -787,7 +789,8 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         | At::InPane(..)
         | At::Nth(..)
         | At::DialogField
-        | At::InText(..) => more::place(app, ctx, at),
+        | At::InText(..)
+        | At::Grid(..) => more::place(app, ctx, at),
         At::Check(name) => field(ctx, name, Find::First, craft::ui::contract::Role::CHECK_BOX),
     }
 }
@@ -918,7 +921,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             let at = Pos2::new(opener.center().x, opener.bottom() + 160.0);
             host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -80.0), egui::MouseWheelUnit::Point, Mods::default());
         }
-        return false;
+        // The show waits while the list scrolls: the item is a stop still to come
+        pointer::pause(ctx);
+        return live.searching <= 8 * 30;
     }
     live.searching = 0;
     // A menu's item: the pointer rests on it, lit, before it clicks it
@@ -1197,10 +1202,15 @@ fn near(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() <= 2.0),
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near(x, y)),
-        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(key, x)| y.get(key).is_some_and(|y| near(x, y))),
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(key, x)| STAMPS.contains(&key.as_str()) || y.get(key).is_some_and(|y| near(x, y)))
+        }
         _ => a == b,
     }
 }
+
+/// Values the clock or the id counter sets, which a window a second later gives differently
+const STAMPS: [&str; 2] = ["date", "nextId"];
 
 /// Where the window's document first differs from the command's, for the log
 fn difference(app: &SlideApp, live: &Live) -> String {
@@ -1223,7 +1233,7 @@ fn first_difference(a: &Value, b: &Value, path: String) -> String {
             let keys = x.keys().chain(y.keys().filter(|key| !x.contains_key(*key)));
             for key in keys {
                 let (p, q) = (x.get(key).unwrap_or(&Value::Null), y.get(key).unwrap_or(&Value::Null));
-                if !near(p, q) {
+                if !STAMPS.contains(&key.as_str()) && !near(p, q) {
                     return first_difference(p, q, format!("{path}.{key}"));
                 }
             }

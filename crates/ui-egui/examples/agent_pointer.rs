@@ -674,8 +674,9 @@ fn main() {
             if tour {
                 // Steps that name a shape the window made before are left out: the part's own steps name only its own
                 for (command, params) in tour_calls().into_iter().take(from - 1) {
-                    let _ = app.session.execute(command.split('=').next().unwrap_or(command), &params);
+                    let _ = app.run(command.split('=').next().unwrap_or(command), params);
                 }
+                let _ = app.run("show.end", json!({}));
             }
             Window(app)
         });

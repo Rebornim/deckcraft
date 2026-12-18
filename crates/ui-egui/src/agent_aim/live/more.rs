@@ -1338,7 +1338,7 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             if rows > 8 || cols > 10 {
                 return None;
             }
-            out.extend([click("Table options"), item(format!("{cols}x{rows} Table"))]);
+            out.extend([click("Table"), Step::click(At::Grid(rows as usize, cols as usize))]);
             into_box(&mut out, p, false)?;
         }
         "insert.chart" if only(p, &["type", "rect"]) => {
@@ -2081,8 +2081,19 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             let text = state.selection.text.clone()?;
             super::super::caret(app, text.shape, text.cell, Some((*para, *at))).map(|at| point(at + Vec2::new(2.0, 0.0)))
         }
+        At::Grid(rows, cols) => grid_square(ctx, *rows, *cols),
         _ => None,
     }
+}
+
+/// The square of the table size picker that shows (8 rows of 10 under its label) for `rows` by `cols`
+fn grid_square(ctx: &Context, rows: usize, cols: usize) -> Option<Rect> {
+    const GAP: f32 = 3.0;
+    let picker = nth_named(ctx, "Insert Table", 0, None)?;
+    let step = (picker.width() + GAP) / 10.0;
+    let top = picker.bottom() - 8.0 * step + GAP;
+    let centre = Pos2::new(picker.left() + (cols as f32 - 0.5) * step - GAP / 2.0, top + (rows as f32 - 0.5) * step - GAP / 2.0);
+    Some(Rect::from_center_size(centre, Vec2::splat(step - GAP)))
 }
 
 /// A slide point that is off the slide (a guide dragged off it): on the canvas, past the slide's edge
