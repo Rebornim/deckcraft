@@ -743,6 +743,10 @@ fn new_thing(app: &SlideApp, kind: Kind, params: &Value) -> Option<Vec<Step>> {
         out.push(Step::new(At::NewBox, Do::Drag));
     }
     if let Some(text) = params.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+        // A drawn shape takes its text once it is double-clicked; a text box has the caret already
+        if shape {
+            out.push(Step::new(At::Sel(more::Spot::Centre), Do::Double));
+        }
         out.push(Step::new(At::Here, Do::Type(text.to_owned())));
         out.push(Step::key(Key::Escape, Mods::default(), "Esc"));
     }
@@ -911,21 +915,13 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     }
     let host = WindowHost::of(ctx);
     let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
-    // An item a long list does not show yet: the list is scrolled to it, below what the step before opened
-    if matches!(live.steps[i].at, At::Item(_)) && rect.is_none() && i > 0 && live.steps[i - 1].done {
-        live.searching += 1;
-        if live.searching.is_multiple_of(8)
-            && live.searching <= 8 * 30
-            && let Some(opener) = live.steps[i - 1].rect
-        {
-            let at = Pos2::new(opener.center().x, opener.bottom() + 160.0);
-            host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -80.0), egui::MouseWheelUnit::Point, Mods::default());
-        }
-        // The show waits while the list scrolls: the item is a stop still to come
-        pointer::pause(ctx);
-        return live.searching <= 8 * 30;
+    if let Some(waits) = search(ctx, &host, live, i) {
+        return waits;
     }
-    live.searching = 0;
+    // A place that never came is not looked for again
+    if rect.is_some() {
+        live.searching = 0;
+    }
     // A menu's item: the pointer rests on it, lit, before it clicks it
     let rests = matches!(live.steps[i].at, At::Item(_)) && matches!(act, Do::Click(_));
     if rests && let Some(at) = rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
@@ -1129,6 +1125,29 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
         let document = crate::control::document_id(app);
         channel.settle(request, reply, document, settle_ms(ctx.global_style().animation_time));
     }
+}
+
+/// A place the step before brings on screen and that does not show yet: the show waits for it a moment, and an item a
+/// long list does not show is scrolled to, below what the step before opened. `None` once it shows.
+fn search(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> Option<bool> {
+    let step = &live.steps[i];
+    let typed = matches!(step.act, Do::Type(_) | Do::Key(..)) || matches!(step.at, At::Here);
+    let item = matches!(step.at, At::Item(_));
+    if typed || step.rect.is_some() || i == 0 || !live.steps[i - 1].done || live.searching >= if item { 8 * 30 } else { 90 } {
+        return None;
+    }
+    live.searching += 1;
+    if item
+        && live.searching.is_multiple_of(8)
+        && live.searching <= 8 * 30
+        && let Some(opener) = live.steps[i - 1].rect
+    {
+        let at = Pos2::new(opener.center().x, opener.bottom() + 160.0);
+        host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -80.0), egui::MouseWheelUnit::Point, Mods::default());
+    }
+    // The show waits while the place comes: it is a stop still to come
+    pointer::pause(ctx);
+    Some(true)
 }
 
 /// A step left once the pointer's show is over: typed, pressed or let go where the pointer stands; a click the
