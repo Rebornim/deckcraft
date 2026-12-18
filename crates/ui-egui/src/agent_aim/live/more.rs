@@ -545,6 +545,13 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(key(Key::Escape, "Esc"));
             Plan::doc(out).map(Plan::lenient)
         }
+        "slide.fromOutline" if only(p, &["text"]) => {
+            let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+            out.extend([click("New Slide options"), item("Slides from Outline…"), Step::click(At::Field("Outline".to_owned(), Find::First))]);
+            out.push(typed(text("text")?));
+            out.push(lowest("Insert"));
+            Plan::doc(out).map(Plan::lenient)
+        }
         "slide.new" => {
             let mut out: Vec<Step> =
                 if matches!(app.ui.tab.as_str(), "Home" | "Insert") { Vec::new() } else { tab(app, "Home").into_iter().collect() };
