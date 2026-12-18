@@ -429,4 +429,3 @@ pub(crate) fn close_top(ctx: &Context) {
         }
     });
 }
-
