@@ -327,8 +327,10 @@ fn font_opened(app: &mut SlideApp) -> Option<Value> {
 fn merged(opened: &Value, params: &Value) -> Value {
     let mut all = opened.clone();
     if let (Some(all), Some(given)) = (all.as_object_mut(), params.as_object()) {
-        for (key, value) in given.iter().filter(|(key, _)| all.contains_key(key.as_str())) {
-            all.insert(key.clone(), value.clone());
+        for (key, value) in given {
+            if let Some(slot) = all.get_mut(key.as_str()) {
+                *slot = value.clone();
+            }
         }
     }
     all
@@ -383,6 +385,9 @@ fn home_unless(app: &SlideApp, also: &[&str]) -> Option<Step> {
 
 /// A tab, a button, or an opener and its item, as the window names them for the command
 fn ribbon(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Vec<Step>> {
+    if let Some(item) = ARRANGE.iter().find(|(id, _)| *id == command).map(|(_, item)| *item) {
+        return Some(arrange(app, command, params, item));
+    }
     let route = plan_route(app, ctx, command, params);
     if route.dialog || (route.opener.is_none() && route.item.is_none()) {
         return None;
@@ -395,6 +400,25 @@ fn ribbon(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Optio
     }
     out.extend(route.item.map(|item| Step::click(At::Item(item))));
     Some(out)
+}
+
+/// The order and group commands, by their item in the Home tab's Arrange menu
+const ARRANGE: [(&str, &str); 6] = [
+    ("arrange.bringForward", "Bring Forward"),
+    ("arrange.bringToFront", "Bring to Front"),
+    ("arrange.group", "Group"),
+    ("arrange.sendBackward", "Send Backward"),
+    ("arrange.sendToBack", "Send to Back"),
+    ("arrange.ungroup", "Ungroup"),
+];
+
+/// Home, Arrange, the item: the same menu at every window width, where the Shape Format tab's Arrange group folds
+fn arrange(app: &SlideApp, command: &str, params: &Value, item: &str) -> Vec<Step> {
+    let mut out = selecting(app, command, params);
+    out.extend(home_unless(app, &[]));
+    out.push(Step::click(At::Named("Arrange".to_owned(), Find::First)));
+    out.push(Step::click(At::Item(item.to_owned())));
+    out
 }
 
 /// A colour given as `#RRGGBB` (or without the `#`), in capitals without the `#`
@@ -491,19 +515,28 @@ fn new_thing(app: &SlideApp, kind: Kind, params: &Value) -> Option<Vec<Step>> {
     if !only(params, &["preset", "rect", "text"]) {
         return None;
     }
-    new_box(app, params)?;
+    // A shape's box is dragged out; Text Box puts its box in the slide's middle, ready to type in, so a text box goes
+    // through the window only where the command lets it land there
+    let shape = kind == Kind::Shape;
+    if shape {
+        new_box(app, params)?;
+    } else if params.get("rect").is_some() {
+        return None;
+    }
     let mut out = Vec::new();
     if app.ui.tab != "Insert" {
         out.push(Step::click(At::Tab("Insert")));
     }
-    if kind == Kind::Shape {
+    if shape {
         let item = preset(params.get("preset")?.as_str()?)?;
         out.push(Step::click(At::Named("Shapes".to_owned(), Find::First)));
         out.push(Step::click(At::Item(item.to_owned())));
     } else {
         out.push(Step::click(At::Named("Text Box".to_owned(), Find::First)));
     }
-    out.push(Step::new(At::NewBox, Do::Drag));
+    if shape {
+        out.push(Step::new(At::NewBox, Do::Drag));
+    }
     if let Some(text) = params.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
         out.push(Step::new(At::Here, Do::Type(text.to_owned())));
         out.push(Step::key(Key::Escape, Mods::default(), "Esc"));

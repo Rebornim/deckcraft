@@ -253,6 +253,7 @@ fn dc6_calls(d: &Dc6) -> Vec<(&'static str, serde_json::Value)> {
         ("text.insert", json!({"text": " tonight"})),
         ("text.exit", json!({})),
         ("insert.textBox", json!({"rect": [100.0, 380.0, 300.0, 50.0], "text": "Typed by the agent"})),
+        ("insert.textBox", json!({"text": "Typed in the window"})),
         ("shape.effects", json!({"shadow": "outer"})),
         ("slide.go", json!({"index": 1})),
         ("table.insertRowBelow", json!({"id": table, "row": 1})),
