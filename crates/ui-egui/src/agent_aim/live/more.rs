@@ -1,0 +1,2151 @@
+//! The ways through the window of the commands [`super::ROUTES`] has no kind for: the ribbon's menus and submenus,
+//! panes, dialogs, the slide's own keys, drags on the slide and the thumbnails, and context menus. Each way is what a
+//! person does for the command, step by step; the window's own handlers make the change.
+
+use craft::keymap::{Key, Mods};
+use deckcraft_model::ShapeId;
+use egui::{Context, Pos2, Rect, Vec2, ViewportId};
+use serde_json::{Value, json};
+
+use super::super::{Find, find, layout_name, named, on_screen, preset, shape, squash, tab_named, thumb, xfrm};
+use super::{At, Do, Live, Step, dry_run, hex, home_unless, number, only, selecting, typed_field};
+use crate::{SlideApp, ViewMode};
+
+/// What the window's result is checked by: the document, or the window's own state for a command that changes only
+/// the window
+#[derive(Clone, Debug)]
+pub(super) enum Check {
+    Doc,
+    View(ViewMode),
+    Reading,
+    /// The zoom set (`None`: fit to the window)
+    Zoom(Option<f32>),
+    /// The zoom moved in (true) or out from this one
+    ZoomFrom(f32, bool),
+    Flag(&'static str, bool),
+    Pane(Option<String>),
+    /// A slide show is running (true) or not
+    Show(bool),
+    /// A slide show is on this slide
+    ShowAt(usize),
+    /// An ink tool (true) or the select tool
+    Ink(bool),
+}
+
+/// Where a step works on the selected shape
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Spot {
+    /// Its centre
+    Centre,
+    /// Its resize handle (as [`At::Handle`])
+    Handle(u8),
+    /// Its centre once its top left is at `[x, y]`
+    MovedTo(f64, f64),
+    /// Its bottom right corner once it is `w` wide, its height kept
+    Wide(f64),
+    /// Its bottom right corner once it is `w` by `h`
+    Sized(f64, f64),
+}
+
+/// A command's way through the window and how its result is checked
+struct Plan {
+    steps: Vec<Step>,
+    check: Check,
+    /// The commands the window runs, when they are not the command itself (a dialog's OK sends every field)
+    chain: Option<Vec<(String, Value)>>,
+    lenient: bool,
+    after: bool,
+    selects: bool,
+}
+
+impl Plan {
+    fn doc(steps: Vec<Step>) -> Option<Self> {
+        (!steps.is_empty()).then_some(Self { steps, check: Check::Doc, chain: None, lenient: false, after: false, selects: false })
+    }
+
+    fn ui(steps: Vec<Step>, check: Check) -> Option<Self> {
+        (!steps.is_empty()).then_some(Self { steps, check, chain: None, lenient: false, after: false, selects: false })
+    }
+
+    fn lenient(mut self) -> Self {
+        self.lenient = true;
+        self
+    }
+
+    fn selects(mut self) -> Self {
+        self.selects = true;
+        self
+    }
+}
+
+/// Commands the window has no control for: they run as they are, with the pointer looking at what changed
+const NO_UI: [&str; 6] = ["animation.clear", "chart.options", "file.new", "slide.rename", "chart.data", "shape.smoothCorners"];
+
+/// Whether a command that [`super::ROUTES`] has a kind for is done here for these values
+pub(super) fn first(command: &str, params: &Value) -> bool {
+    let has = |key: &str| params.get(key).is_some();
+    match command {
+        "slide.new" => has("title") || has("body"),
+        "slide.layout" => has("index"),
+        "insert.textBox" => has("rect"),
+        "text.edit" => has("cell") || has("notes"),
+        "transition.set" => has("option") || has("duration"),
+        "edit.select" | "shape.fill" | "shape.line" | "table.borders" => true,
+        _ => false,
+    }
+}
+
+/// Plans the command's way, and the result it must come to
+pub(super) fn start(app: &mut SlideApp, ctx: &Context, live: &mut Live) {
+    let Some(plan) = plan(app, ctx, &live.command, &live.params) else {
+        let why =
+            if NO_UI.contains(&live.command.as_str()) { "the window has no control for it" } else { "no way through the window for these values" };
+        live.noroute = Some(why.to_owned());
+        return;
+    };
+    if matches!(plan.check, Check::Doc) {
+        let chain = plan.chain.clone().unwrap_or_else(|| vec![(live.command.clone(), live.params.clone())]);
+        // The run on the document is taken back, Edit Points too
+        let points = app.session.tool.edit_points;
+        let expected = dry_run(app, &chain);
+        app.session.tool.edit_points = points;
+        match expected {
+            Ok(expected) => live.expected = Some(expected),
+            Err(error) => {
+                live.noroute = Some(format!("the command fails: {error}"));
+                return;
+            }
+        }
+    } else {
+        live.ui_before = Some(app.ui.clone());
+    }
+    live.steps = plan.steps;
+    live.check = plan.check;
+    live.lenient = plan.lenient;
+    live.after = plan.after;
+    live.selects = plan.selects;
+}
+
+/// Whether the window came to the state the command asks for
+pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
+    let zoom = |want: f32| app.ui.zoom.is_some_and(|zoom| (zoom - want).abs() < 0.005);
+    match check {
+        Check::Doc => true,
+        Check::View(view) => app.ui.view == *view && app.show.is_none(),
+        Check::Reading => app.show.as_ref().is_some_and(|show| show.reading),
+        Check::Zoom(None) => app.ui.zoom.is_none(),
+        Check::Zoom(Some(want)) => zoom(*want),
+        Check::ZoomFrom(from, true) => app.ui.zoom.is_some_and(|zoom| zoom > from + 0.005),
+        Check::ZoomFrom(from, false) => app.ui.zoom.is_some_and(|zoom| zoom < from - 0.005),
+        Check::Flag(name, want) => flag_now(app, name) == *want,
+        Check::Pane(pane) => app.ui.pane == *pane,
+        Check::Show(on) => app.show.is_some() == *on,
+        Check::ShowAt(slide) => app.show.as_ref().is_some_and(|show| show.state.slide == *slide),
+        Check::Ink(ink) => matches!(app.session.tool.kind, deckcraft_engine::ToolKind::Ink { .. }) == *ink,
+    }
+}
+
+fn flag_now(app: &SlideApp, name: &str) -> bool {
+    match name {
+        "notes" => app.ui.notes,
+        "ruler" => app.ui.ruler,
+        "gridlines" => app.ui.gridlines,
+        "guides" => app.ui.guides,
+        "grayscale" => app.ui.grayscale,
+        "dark" => app.ui.brightness == crate::Brightness::Dark,
+        "collapsed" => app.ui.ribbon_collapsed,
+        _ => false,
+    }
+}
+
+/// The slide that holds shape `id`
+pub(super) fn slide_of(app: &SlideApp, id: ShapeId) -> Option<usize> {
+    app.session.active()?.doc.slides.iter().position(|slide| slide.shapes.iter().any(|shape| shape.id == id))
+}
+
+const CTRL: Mods = Mods { cmd: true, ..Mods::NONE };
+const SHIFT: Mods = Mods { shift: true, ..Mods::NONE };
+
+fn click(name: &str) -> Step {
+    Step::click(At::Named(name.to_owned(), Find::First))
+}
+
+fn lowest(name: &str) -> Step {
+    Step::click(At::Named(name.to_owned(), Find::Lowest))
+}
+
+fn item(name: impl Into<String>) -> Step {
+    Step::click(At::Item(name.into()))
+}
+
+fn key(key: Key, shown: &'static str) -> Step {
+    Step::key(key, Mods::NONE, shown)
+}
+
+fn ctrl(key: Key, shown: &'static str) -> Step {
+    Step::key(key, CTRL, shown)
+}
+
+fn typed(text: &str) -> Step {
+    Step::new(At::Here, Do::Type(text.to_owned()))
+}
+
+/// The ribbon tab `name`, unless it shows already
+fn tab(app: &SlideApp, name: &str) -> Option<Step> {
+    let (id, shown) = tab_named(name)?;
+    (app.ui.tab != id || app.ui.ribbon_collapsed).then(|| Step::click(At::Tab(shown)))
+}
+
+/// A field typed in: clicked, its text selected and typed over, then Tab so a number box takes it
+fn number_field(out: &mut Vec<Step>, name: &str, text: &str) {
+    out.push(Step::click(At::Field(name.to_owned(), Find::Lowest)));
+    out.push(ctrl(Key::A, "Ctrl+A"));
+    out.push(typed(text));
+    out.push(key(Key::Tab, "Tab"));
+}
+
+/// A length typed in points: the box takes the unit with it
+fn points(value: f64) -> String {
+    format!("{} pt", number(value))
+}
+
+fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan> {
+    let group = command.split('.').next().unwrap_or(command);
+    match group {
+        "edit" => edit(app, command, p),
+        "text" => text(app, command, p),
+        "slide" | "section" => slides(app, command, p),
+        "view" | "review" | "tool" => view(app, command, p),
+        "show" => show(app, command, p),
+        "format" => format(app, command, p),
+        "shape" | "arrange" | "selection" => shapes(app, command, p),
+        "insert" => insert(app, command, p),
+        "table" => table(app, command, p),
+        "chart" | "animation" | "transition" => motion(app, command, p),
+        "smartArt" => diagram(app, command, p),
+        "design" => design(app, ctx, command, p),
+        "comment" => comments(app, command, p),
+        "guide" => guides(app, command, p),
+        _ => None,
+    }
+}
+
+fn editing(app: &SlideApp) -> bool {
+    app.session.active().is_some_and(|state| state.selection.text.as_ref().is_some_and(|text| !text.notes))
+}
+
+fn current(app: &SlideApp) -> usize {
+    app.session.active().map_or(0, |state| state.selection.slide)
+}
+
+/// Clipboard, undo and selection keys, on the shapes the command names, or on the slide when it names slides
+fn edit(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let slides = p.get("scope").and_then(Value::as_str) == Some("slides");
+    if command == "edit.select" {
+        let ids = named(p);
+        let (add, toggle) = (p.get("add").and_then(Value::as_bool) == Some(true), p.get("toggle").and_then(Value::as_bool) == Some(true));
+        let first = *ids.first()?;
+        let mut out: Vec<Step> =
+            slide_of(app, first).filter(|slide| *slide != state.selection.slide).map(|slide| Step::click(At::Thumb(slide))).into_iter().collect();
+        for (i, id) in ids.iter().enumerate() {
+            let mods = if toggle {
+                CTRL
+            } else if add || i > 0 {
+                SHIFT
+            } else {
+                Mods::NONE
+            };
+            out.push(Step::new(At::Shape(*id), Do::Click(mods)));
+        }
+        return Plan::doc(out).map(Plan::selects);
+    }
+    if command == "edit.pasteSpecial" {
+        let rows = [
+            ("destinationTheme", "Use Destination Theme"),
+            ("keepSource", "Keep Source Formatting"),
+            ("picture", "Picture (PNG)"),
+            ("text", "Keep Text Only"),
+        ];
+        let shown = rows.iter().find(|(id, _)| Some(*id) == p.get("as").and_then(Value::as_str))?.1;
+        let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+        out.extend([click("Paste options"), item("Paste Special…"), Step::click(At::Choice("As".to_owned())), item(shown), lowest("OK")]);
+        return Plan::doc(out);
+    }
+    if p.get("text").is_some() || p.get("html").is_some() {
+        return None;
+    }
+    let mut out = selecting(app, command, p);
+    if slides {
+        out.push(Step::click(At::Thumb(state.selection.slide)));
+    }
+    let step = match command {
+        "edit.copy" => ctrl(Key::C, "Ctrl+C"),
+        "edit.cut" => ctrl(Key::X, "Ctrl+X"),
+        "edit.paste" => ctrl(Key::V, "Ctrl+V"),
+        "edit.duplicate" => ctrl(Key::D, "Ctrl+D"),
+        "edit.undo" => ctrl(Key::Z, "Ctrl+Z"),
+        "edit.redo" => ctrl(Key::Y, "Ctrl+Y"),
+        "edit.selectAll" => {
+            if editing(app) {
+                out.push(key(Key::Escape, "Esc"));
+            }
+            ctrl(Key::A, "Ctrl+A")
+        }
+        "edit.delete" => {
+            if editing(app) && named(p).is_empty() {
+                out.push(key(Key::Escape, "Esc"));
+            }
+            if state.selection.shapes.is_empty() && named(p).is_empty() && !slides {
+                out.push(Step::click(At::Thumb(state.selection.slide)));
+            }
+            key(Key::Delete, "Del")
+        }
+        "edit.deselect" => {
+            if state.selection.shapes.is_empty() && state.selection.text.is_none() {
+                return None;
+            }
+            if state.selection.text.is_some() {
+                out.push(key(Key::Escape, "Esc"));
+            }
+            key(Key::Escape, "Esc")
+        }
+        _ => return None,
+    };
+    out.push(step);
+    let plan = Plan::doc(out)?;
+    Some(if matches!(command, "edit.selectAll" | "edit.deselect") { plan.selects() } else { plan.lenient() })
+}
+
+/// The keys that move the caret, and the same keys with Shift
+const CARET: [(&str, Key, bool, &str, &str); 12] = [
+    ("left", Key::ArrowLeft, false, "←", "Shift+←"),
+    ("right", Key::ArrowRight, false, "→", "Shift+→"),
+    ("up", Key::ArrowUp, false, "↑", "Shift+↑"),
+    ("down", Key::ArrowDown, false, "↓", "Shift+↓"),
+    ("wordLeft", Key::ArrowLeft, true, "Ctrl+←", "Ctrl+Shift+←"),
+    ("wordRight", Key::ArrowRight, true, "Ctrl+→", "Ctrl+Shift+→"),
+    ("lineStart", Key::Home, false, "Home", "Shift+Home"),
+    ("lineEnd", Key::End, false, "End", "Shift+End"),
+    ("start", Key::Home, true, "Ctrl+Home", "Ctrl+Shift+Home"),
+    ("end", Key::End, true, "Ctrl+End", "Ctrl+Shift+End"),
+    ("paraUp", Key::ArrowUp, true, "Ctrl+↑", "Ctrl+Shift+↑"),
+    ("paraDown", Key::ArrowDown, true, "Ctrl+↓", "Ctrl+Shift+↓"),
+];
+
+fn text(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let at = || {
+        let at = p.get("at")?.as_array()?;
+        Some((at.first()?.as_u64()? as usize, at.get(1)?.as_u64()? as usize))
+    };
+    match command {
+        "text.selectAll" if editing(app) => Plan::doc(vec![ctrl(Key::A, "Ctrl+A")]),
+        "text.move" if editing(app) && only(p, &["to", "extend"]) => {
+            let row = CARET.iter().find(|row| Some(row.0) == text("to"))?;
+            let extend = p.get("extend").and_then(Value::as_bool) == Some(true);
+            let mods = Mods { cmd: row.2, shift: extend, ..Mods::NONE };
+            Plan::doc(vec![Step::key(row.1, mods, if extend { row.4 } else { row.3 })])
+        }
+        "text.delete" if editing(app) => {
+            let step = match text("dir").unwrap_or("backward") {
+                "backward" => key(Key::Backspace, "Backspace"),
+                "forward" => key(Key::Delete, "Del"),
+                "wordBackward" => ctrl(Key::Backspace, "Ctrl+Backspace"),
+                "wordForward" => ctrl(Key::Delete, "Ctrl+Del"),
+                _ => return None,
+            };
+            Plan::doc(vec![step])
+        }
+        "text.selectWord" | "text.selectParagraph" if editing(app) => {
+            let place = at().map_or(At::Caret, |(para, at)| At::TextAt(para, at));
+            Plan::doc(vec![Step::new(place, if command == "text.selectWord" { Do::Double } else { Do::Triple })])
+        }
+        "text.edit" => {
+            let id = named(p).first().copied().or_else(|| app.session.active()?.selection.shapes.first().copied());
+            if p.get("notes").and_then(Value::as_bool) == Some(true) {
+                return Plan::doc(vec![Step::click(At::Noted("notes"))]);
+            }
+            let cell = p.get("cell")?.as_array()?;
+            let (row, col) = (cell.first()?.as_u64()? as usize, cell.get(1)?.as_u64()? as usize);
+            let id = id?;
+            let state = app.session.active()?;
+            let mut out = Vec::new();
+            if !state.selection.shapes.contains(&id) && state.selection.text.as_ref().is_none_or(|text| text.shape != id) {
+                out.push(Step::click(At::Shape(id)));
+            }
+            out.push(Step::click(At::Cell(id, row, col)));
+            Plan::doc(out)
+        }
+        "text.set" => {
+            let value = text("text")?;
+            let id = named(p).first().copied().or_else(|| app.session.active()?.selection.shapes.first().copied())?;
+            let mut out: Vec<Step> =
+                slide_of(app, id).filter(|slide| *slide != current(app)).map(|slide| Step::click(At::Thumb(slide))).into_iter().collect();
+            match p.get("cell").and_then(Value::as_array) {
+                Some(cell) => {
+                    // A table takes the caret in a cell once it is selected
+                    let state = app.session.active()?;
+                    if !state.selection.shapes.contains(&id) && state.selection.text.as_ref().is_none_or(|text| text.shape != id) {
+                        out.push(Step::click(At::Shape(id)));
+                    }
+                    out.push(Step::click(At::Cell(id, cell.first()?.as_u64()? as usize, cell.get(1)?.as_u64()? as usize)));
+                }
+                None => out.push(Step::new(At::Shape(id), Do::Double)),
+            }
+            out.push(ctrl(Key::A, "Ctrl+A"));
+            if !value.is_empty() {
+                out.push(typed(value));
+            } else {
+                out.push(key(Key::Delete, "Del"));
+            }
+            out.push(key(Key::Escape, "Esc"));
+            Plan::doc(out)
+        }
+        "text.find" if only(p, &["text"]) => {
+            let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+            out.push(click("Find"));
+            typed_field(&mut out, At::Field("Find what:".to_owned(), Find::Lowest), text("text")?, true);
+            out.push(lowest("Close"));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "text.replace" if only(p, &["text", "with"]) => {
+            let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+            out.push(click("Replace"));
+            typed_field(&mut out, At::Field("Find what:".to_owned(), Find::Lowest), text("text")?, false);
+            typed_field(&mut out, At::Field("Replace with:".to_owned(), Find::Lowest), text("with")?, false);
+            out.push(lowest("Replace All"));
+            out.push(lowest("Close"));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        _ => None,
+    }
+}
+
+/// The slide indices a command names by `ids` (slide ids), `indices` or `index`
+fn slide_indices(app: &SlideApp, p: &Value) -> Vec<usize> {
+    let Some(state) = app.session.active() else { return Vec::new() };
+    if let Some(ids) = p.get("ids").and_then(Value::as_array) {
+        return ids.iter().filter_map(Value::as_u64).filter_map(|id| state.doc.slides.iter().position(|slide| u64::from(slide.id.0) == id)).collect();
+    }
+    if let Some(indices) = p.get("indices").and_then(Value::as_array) {
+        return indices.iter().filter_map(Value::as_u64).map(|index| index as usize).collect();
+    }
+    vec![p.get("index").and_then(Value::as_u64).map_or(state.selection.slide, |index| index as usize)]
+}
+
+fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let count = state.doc.slides.len();
+    let now = state.selection.slide;
+    let index = slide_indices(app, p).first().copied().unwrap_or(now);
+    if index >= count {
+        return None;
+    }
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let menu = |entry: &str| Plan::doc(vec![Step::context(At::Thumb(index)), item(entry)]).map(Plan::lenient);
+    match command {
+        "slide.next" | "slide.previous" | "slide.first" | "slide.last" => {
+            if let Some(show) = app.show.as_ref() {
+                let at = show.state.slide;
+                let (step, to) = match command {
+                    "slide.next" => (key(Key::ArrowRight, "→"), (at + 1).min(count - 1)),
+                    "slide.previous" => (key(Key::ArrowLeft, "←"), at.saturating_sub(1)),
+                    "slide.first" => (key(Key::Home, "Home"), 0),
+                    _ => (key(Key::End, "End"), count - 1),
+                };
+                return Some(Plan { steps: vec![step], check: Check::ShowAt(to), chain: None, lenient: false, after: true, selects: false });
+            }
+            let to = match command {
+                "slide.next" => (now + 1).min(count - 1),
+                "slide.previous" => now.saturating_sub(1),
+                "slide.first" => 0,
+                _ => count - 1,
+            };
+            (to != now).then(|| Plan::doc(vec![Step::click(At::Thumb(to))])).flatten()
+        }
+        "slide.delete" => {
+            let indices = slide_indices(app, p);
+            let mut out: Vec<Step> =
+                indices.iter().enumerate().map(|(i, at)| Step::new(At::Thumb(*at), Do::Click(if i == 0 { Mods::NONE } else { CTRL }))).collect();
+            out.push(key(Key::Delete, "Del"));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "slide.duplicate" => menu("Duplicate Slide"),
+        "slide.reset" => menu("Reset Slide"),
+        "slide.hide" => {
+            let hidden = state.doc.slides[index].hidden;
+            let want = p.get("hidden").and_then(Value::as_bool).unwrap_or(!hidden);
+            (want != hidden).then(|| menu(if want { "Hide Slide" } else { "Show Slide" })).flatten()
+        }
+        "slide.layout" => {
+            let mut out: Vec<Step> = (index != now).then(|| Step::click(At::Thumb(index))).into_iter().collect();
+            out.extend(tab(app, "Home"));
+            out.push(click("Layout"));
+            out.push(item(layout_name(app, p.get("layout")?)?));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "slide.move" => {
+            if p.get("ids").is_some_and(|ids| ids.as_array().is_none_or(|ids| ids.len() != 1)) {
+                return None;
+            }
+            let from = p.get("from").and_then(Value::as_u64).map_or(index, |from| from as usize);
+            let to = p.get("to")?.as_u64()? as usize;
+            if to == from || to >= count {
+                return None;
+            }
+            // Dropped on the lower half of a thumbnail it lands after it, on the upper half before it
+            let drop = if to > from { At::ThumbHalf(to, true) } else { At::ThumbHalf(to, false) };
+            Plan::doc(vec![Step::drag(At::Thumb(from), drop)]).map(Plan::lenient)
+        }
+        "slide.selectRange" if p.get("add").is_none() => {
+            let to = p.get("to")?.as_u64()? as usize;
+            let mut out = Vec::new();
+            if let Some(from) = p.get("from").and_then(Value::as_u64).map(|from| from as usize).filter(|from| *from != now) {
+                out.push(Step::click(At::Thumb(from)));
+            }
+            out.push(Step::new(At::Thumb(to), Do::Click(SHIFT)));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "slide.selectSlides" => {
+            let add = p.get("add").and_then(Value::as_bool) == Some(true);
+            let out: Vec<Step> = slide_indices(app, p)
+                .into_iter()
+                .enumerate()
+                .map(|(i, at)| Step::new(At::Thumb(at), Do::Click(if i == 0 && !add { Mods::NONE } else { CTRL })))
+                .collect();
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "slide.notes" if only(p, &["text", "index", "coalesce"]) && app.ui.notes => {
+            let mut out: Vec<Step> = (index != now).then(|| Step::click(At::Thumb(index))).into_iter().collect();
+            out.push(Step::click(At::Noted("notes")));
+            out.push(ctrl(Key::A, "Ctrl+A"));
+            let value = text("text")?;
+            out.push(if value.is_empty() { key(Key::Delete, "Del") } else { typed(value) });
+            out.push(key(Key::Escape, "Esc"));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "slide.new" => {
+            let mut out: Vec<Step> =
+                if matches!(app.ui.tab.as_str(), "Home" | "Insert") { Vec::new() } else { tab(app, "Home").into_iter().collect() };
+            match p.get("layout") {
+                Some(layout) => {
+                    out.push(click("New Slide options"));
+                    out.push(item(layout_name(app, layout)?));
+                }
+                None => out.push(click("New Slide")),
+            }
+            for (key_name, title) in [("title", true), ("body", false)] {
+                let Some(value) = text(key_name).filter(|value| !value.is_empty()) else { continue };
+                out.push(Step::new(At::Placeholder(title), Do::Double));
+                out.push(typed(value));
+                out.push(key(Key::Escape, "Esc"));
+            }
+            out.push(key(Key::Escape, "Esc"));
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "section.add" => {
+            let at = p.get("at").and_then(Value::as_u64).map(|at| at as usize);
+            let mut out: Vec<Step> = at.filter(|at| *at != now).map(|at| Step::click(At::Thumb(at))).into_iter().collect();
+            out.extend(tab(app, "Home"));
+            out.extend([click("Section"), item("Add Section")]);
+            if let Some(name) = text("name").filter(|name| *name != "Untitled Section") {
+                rename_section(&mut out, "Untitled Section", name);
+            }
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "section.rename" => {
+            let section = state.doc.sections.get(p.get("index")?.as_u64()? as usize)?;
+            let mut out = Vec::new();
+            rename_section(&mut out, &section.name, text("name")?);
+            Plan::doc(out).map(Plan::lenient)
+        }
+        "section.move" => {
+            let at = p.get("index")?.as_u64()? as usize;
+            let to = p.get("to")?.as_u64()? as usize;
+            let section = state.doc.sections.get(at)?;
+            let entry = match to as i64 - at as i64 {
+                -1 => "Move Section Up",
+                1 => "Move Section Down",
+                _ => return None,
+            };
+            Plan::doc(vec![Step::context(At::Named(section.name.clone(), Find::First)), item(entry)]).map(Plan::lenient)
+        }
+        "section.removeAll" => {
+            let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+            out.extend([click("Section"), item("Remove All Sections")]);
+            Plan::doc(out)
+        }
+        _ => None,
+    }
+}
+
+/// A section's header right-clicked, Rename Section…, the name typed, Rename
+fn rename_section(out: &mut Vec<Step>, now: &str, name: &str) {
+    out.push(Step::context(At::Named(now.to_owned(), Find::First)));
+    out.push(item("Rename Section…"));
+    typed_field(out, At::Field("Name:".to_owned(), Find::Lowest), name, false);
+    out.push(lowest("Rename"));
+}
+
+/// The pane `pane` opens with: its tab and its button
+fn pane_button(pane: &str) -> Option<(&'static str, &'static str)> {
+    Some(match pane {
+        "selection" => ("Home", "Selection Pane"),
+        "format" => ("Shape Format", "Format Pane"),
+        "animation" => ("Animations", "Animation Pane"),
+        "designer" => ("Design", "Design Ideas"),
+        "background" => ("Design", "Format Background"),
+        "comments" => ("Review", "Show Comments"),
+        "thesaurus" => ("Review", "Thesaurus"),
+        _ => return None,
+    })
+}
+
+/// The pane opened, unless it shows already
+fn open_pane(app: &SlideApp, out: &mut Vec<Step>, pane: &str) -> Option<()> {
+    if app.ui.pane.as_deref() == Some(pane) {
+        return Some(());
+    }
+    let (tab_name, button) = pane_button(pane)?;
+    out.extend(tab(app, tab_name));
+    out.push(click(button));
+    Some(())
+}
+
+fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let on = p.get("on").and_then(Value::as_bool);
+    let toggle = |name: &'static str, button: &str| {
+        let now = flag_now(app, name);
+        let want = on.unwrap_or(!now);
+        if want == now {
+            return None;
+        }
+        let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
+        out.push(click(button));
+        Plan::ui(out, Check::Flag(name, want))
+    };
+    let views = |button: &str, mode: ViewMode| {
+        if app.ui.view == mode && app.show.is_none() {
+            return None;
+        }
+        // A show (Reading view) ends with Esc before the view changes
+        let mut out: Vec<Step> = app.show.is_some().then(|| key(Key::Escape, "Esc")).into_iter().collect();
+        out.extend(tab(app, "View"));
+        out.push(click(button));
+        Plan::ui(out, Check::View(mode))
+    };
+    match command {
+        "view.normal" => views("Normal", ViewMode::Normal),
+        "view.sorter" => views("Slide Sorter", ViewMode::Sorter),
+        "view.outline" => views("Outline View", ViewMode::Outline),
+        "view.notesPage" => views("Notes Page", ViewMode::NotesPage),
+        "view.reading" if app.show.is_none() => {
+            let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
+            out.push(click("Reading View"));
+            Plan::ui(out, Check::Reading)
+        }
+        "view.ruler" => toggle("ruler", "Ruler"),
+        "view.gridlines" => toggle("gridlines", "Gridlines"),
+        "view.guides" => toggle("guides", "Guides"),
+        "view.dark" => toggle("dark", "Dark Mode"),
+        "view.grayscale" => toggle("grayscale", "Grayscale"),
+        "view.notes" => {
+            let want = on.unwrap_or(!app.ui.notes);
+            (want != app.ui.notes).then(|| Plan::ui(vec![lowest("Notes")], Check::Flag("notes", want))).flatten()
+        }
+        "view.collapseRibbon" => {
+            let shown = tab_named(&app.ui.tab).map_or("Home", |(_, shown)| shown);
+            Plan::ui(vec![Step::new(At::Tab(shown), Do::Double)], Check::Flag("collapsed", !app.ui.ribbon_collapsed))
+        }
+        "view.zoomIn" | "view.zoomOut" => {
+            let from = app.ui.zoom.unwrap_or_else(|| app.canvas_scale());
+            let zoom_in = command == "view.zoomIn";
+            Plan::ui(vec![lowest(if zoom_in { "Zoom In" } else { "Zoom Out" })], Check::ZoomFrom(from, zoom_in))
+        }
+        "view.zoom" => {
+            let percent = p.get("percent")?.as_f64()?;
+            let mut out = Vec::new();
+            typed_field(&mut out, At::Field("Zoom level".to_owned(), Find::Lowest), &format!("{}%", number(percent)), true);
+            Plan::ui(out, Check::Zoom(Some((percent as f32 / 100.0).clamp(0.1, 4.0))))
+        }
+        "view.fit" if app.ui.zoom.is_some() => Plan::ui(vec![lowest("Fit slide to current window")], Check::Zoom(None)),
+        "view.pane" => {
+            let pane = p.get("pane").and_then(Value::as_str);
+            if pane.map(str::to_owned) == app.ui.pane {
+                return None;
+            }
+            let mut out = Vec::new();
+            match pane {
+                Some(pane) => open_pane(app, &mut out, pane)?,
+                None => out.push(Step::click(At::InPane("Close".to_owned(), 0))),
+            }
+            Plan::ui(out, Check::Pane(pane.map(str::to_owned)))
+        }
+        "review.thesaurusPane" if app.ui.pane.as_deref() != Some("thesaurus") => {
+            let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
+            out.push(click("Thesaurus"));
+            Plan::ui(out, Check::Pane(Some("thesaurus".to_owned())))
+        }
+        "view.slideMaster" | "view.notesMaster" if only(p, &[]) => {
+            let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
+            out.push(click(if command == "view.slideMaster" { "Slide Master" } else { "Notes Master" }));
+            Plan::doc(out)
+        }
+        "view.closeMaster" => Plan::doc(vec![click("Close Master View")]),
+        "review.spelling" | "review.accessibility" if only(p, &[]) => {
+            let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
+            if command == "review.spelling" {
+                out.extend([click("Spelling"), lowest("Done")]);
+            } else {
+                out.extend([click("Check Accessibility"), lowest("Close")]);
+            }
+            Plan::doc(out)
+        }
+        "tool.set" => {
+            let kind = p.get("kind").and_then(Value::as_str).unwrap_or("select");
+            let ink = kind == "ink";
+            if !ink && kind != "select" {
+                return None;
+            }
+            let button = match p.get("mode").and_then(Value::as_str) {
+                _ if !ink => "Select",
+                Some("eraser") => "Eraser",
+                Some("highlighter") => "Highlighter",
+                _ => "Black Pen",
+            };
+            let mut out: Vec<Step> = tab(app, "Draw").into_iter().collect();
+            out.push(click(button));
+            Plan::ui(out, Check::Ink(ink))
+        }
+        _ => None,
+    }
+}
+
+fn show(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    match command {
+        "show.end" if app.show.is_some() => Plan::ui(vec![key(Key::Escape, "Esc")], Check::Show(false)),
+        "show.fromStart" | "show.fromCurrent" | "show.start" if app.show.is_none() => {
+            let from = p.get("from").and_then(Value::as_u64).map(|from| from as usize);
+            if p.get("custom").is_some() || p.get("rehearse").is_some() {
+                return None;
+            }
+            let mut out: Vec<Step> =
+                from.filter(|from| *from != state.selection.slide).map(|from| Step::click(At::Thumb(from))).into_iter().collect();
+            out.extend(tab(app, "Slide Show"));
+            let current = command == "show.fromCurrent" || from.is_some_and(|from| from > 0);
+            out.push(click(if current { "Play from Current Slide" } else { "Play from Start" }));
+            let at = if current { from.unwrap_or(state.selection.slide) } else { 0 };
+            let check = if state.doc.slides.get(at).is_some_and(|slide| !slide.hidden) { Check::ShowAt(at) } else { Check::Show(true) };
+            Plan::ui(out, check)
+        }
+        "show.setup" if only(p, &["loop"]) => {
+            let want = p.get("loop")?.as_bool()?;
+            if want == state.doc.show.loop_until_esc {
+                return None;
+            }
+            let mut out: Vec<Step> = tab(app, "Slide Show").into_iter().collect();
+            out.extend([click("Set Up Slide Show"), Step::click(At::Check("Loop continuously until 'Esc'".to_owned())), lowest("OK")]);
+            Plan::doc(out)
+        }
+        "show.customShow" if only(p, &["name", "slides"]) => {
+            let slides: Vec<String> = p.get("slides")?.as_array()?.iter().filter_map(Value::as_u64).map(|at| (at + 1).to_string()).collect();
+            let mut out: Vec<Step> = tab(app, "Slide Show").into_iter().collect();
+            out.push(click("Custom Show"));
+            typed_field(&mut out, At::Field("New show name:".to_owned(), Find::Lowest), p.get("name")?.as_str()?, false);
+            typed_field(&mut out, At::Field("Slides (e.g. 1,3,5):".to_owned(), Find::Lowest), &slides.join(","), false);
+            out.extend([lowest("Create"), key(Key::Escape, "Esc")]);
+            Plan::doc(out)
+        }
+        _ => None,
+    }
+}
+
+/// A colour menu: the standard swatch of the colour, the colour typed in its hex box, or its "none" item
+fn colour_menu(out: &mut Vec<Step>, p: &Value, opener: &str, none: &str) -> Option<()> {
+    out.push(click(opener));
+    if p.get("none").and_then(Value::as_bool) == Some(true) || p.get("color").is_some_and(Value::is_null) {
+        out.push(item(none));
+        return Some(());
+    }
+    let color = hex(p)?;
+    let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
+    match standard {
+        Some((_, name)) => out.push(item(*name)),
+        None => typed_field(out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+    }
+    Some(())
+}
+
+fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out = selecting(app, command, p);
+    let home = home_unless(app, &[]);
+    match command {
+        "format.color" if only(p, &["color"]) => {
+            out.extend(home_unless(app, &["Shape Format"]));
+            colour_menu(&mut out, p, "Font Color options", "Automatic")?;
+        }
+        "format.highlight" if only(p, &["color"]) => {
+            out.extend(home);
+            colour_menu(&mut out, p, "Text Highlight Color options", "No Color")?;
+        }
+        "format.textOutline" if only(p, &["color"]) => {
+            out.extend(tab(app, "Shape Format"));
+            colour_menu(&mut out, p, "Text Outline", "No Outline")?;
+        }
+        "format.font" if only(p, &["family"]) => {
+            out.extend(home);
+            typed_field(&mut out, At::Choice("Font".to_owned()), text("family")?, true);
+        }
+        "format.bullets" | "format.numbering" if only(p, &["on", "char", "scheme"]) => {
+            out.extend(home);
+            let bullets = command == "format.bullets";
+            let opener = if bullets { "Bullets options" } else { "Numbering options" };
+            if p.get("on").and_then(Value::as_bool) == Some(false) {
+                out.extend([click(opener), item("None")]);
+            } else if let Some(ch) = text("char") {
+                out.extend([click(opener), item(format!("{ch}  Bullet"))]);
+            } else if let Some(scheme) = text("scheme") {
+                let rows = [
+                    ("arabicPeriod", "1. 2. 3."),
+                    ("arabicParenR", "1) 2) 3)"),
+                    ("romanUcPeriod", "I. II. III."),
+                    ("romanLcPeriod", "i. ii. iii."),
+                    ("alphaUcPeriod", "A. B. C."),
+                    ("alphaLcParenR", "a) b) c)"),
+                    ("alphaLcPeriod", "a. b. c."),
+                ];
+                out.extend([click(opener), item(rows.iter().find(|(id, _)| *id == scheme)?.1)]);
+            } else {
+                out.push(click(if bullets { "Bullets" } else { "Numbering" }));
+            }
+        }
+        "format.indent" | "format.outdent" | "format.alignLeft" | "format.alignCenter" | "format.justify" => {
+            out.extend(home);
+            out.push(click(match command {
+                "format.indent" => "Increase List Level",
+                "format.outdent" => "Decrease List Level",
+                "format.alignLeft" => "Align Left",
+                "format.alignCenter" => "Center",
+                _ => "Justify",
+            }));
+        }
+        "format.paragraph" | "format.paragraphDialog" => {
+            out.extend(home);
+            paragraph(&mut out, p)?;
+        }
+        "format.tabs" if only(p, &["add"]) => {
+            let add = p.get("add")?;
+            if add.get("align").and_then(Value::as_str).is_some_and(|align| align != "l") {
+                return None;
+            }
+            out.extend(home);
+            out.extend([click("Line Spacing"), item("Tabs…")]);
+            typed_field(&mut out, At::Field("Tab stop position:".to_owned(), Find::Lowest), &points(add.get("pos")?.as_f64()?), false);
+            out.extend([lowest("Set"), lowest("OK")]);
+        }
+        "format.autofit" | "format.margins" => {
+            if app.ui.pane.as_deref() != Some("format") {
+                out.extend(tab(app, "Shape Format"));
+                out.push(click("Format Pane"));
+            }
+            out.push(Step::click(At::InPane("Text Options".to_owned(), 0)));
+            if command == "format.autofit" {
+                let rows = [("none", "Do not Autofit"), ("shrink", "Shrink text on overflow"), ("resize", "Resize shape to fit text")];
+                let row = rows.iter().find(|(id, _)| Some(*id) == text("mode"))?.1;
+                out.push(Step::click(At::InPane(row.to_owned(), 0)));
+            } else {
+                for (key_name, field_name) in [("left", "Left"), ("right", "Right"), ("top", "Top"), ("bottom", "Bottom")] {
+                    let Some(value) = p.get(key_name).and_then(Value::as_f64) else { continue };
+                    out.push(Step::click(At::InPane(field_name.to_owned(), 0)));
+                    out.push(ctrl(Key::A, "Ctrl+A"));
+                    out.push(typed(&points(value)));
+                    out.push(key(Key::Tab, "Tab"));
+                }
+            }
+        }
+        "format.painter" if only(p, &["sticky", "on"]) => {
+            out.extend(home);
+            let sticky = p.get("sticky").and_then(Value::as_bool) == Some(true);
+            out.push(Step::new(At::Named("Format".to_owned(), Find::First), if sticky { Do::Double } else { Do::Click(Mods::NONE) }));
+        }
+        "format.painterApply" => {
+            let id = *named(p).first()?;
+            return Plan::doc(vec![Step::click(At::Shape(id))]).map(Plan::lenient);
+        }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+/// The Paragraph dialog's fields the command sets, then OK; alignment alone is the ribbon's buttons, spacing alone
+/// its Line Spacing menu
+fn paragraph(out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let given = p.as_object()?;
+    if given.keys().all(|key| key == "align" || key == "id" || key == "ids") {
+        let rows = [("left", "Align Left"), ("center", "Center"), ("right", "Align Right"), ("justify", "Justify")];
+        out.push(click(rows.iter().find(|(id, _)| Some(*id) == p.get("align").and_then(Value::as_str))?.1));
+        return Some(());
+    }
+    if p.get("align").is_some() {
+        return None;
+    }
+    out.push(click("Paragraph…"));
+    let fields = [("indentLeft", "Before text"), ("indentRight", "After text"), ("spaceBefore", "Spacing before"), ("spaceAfter", "Spacing after")];
+    for (key_name, value) in given {
+        match key_name.as_str() {
+            "id" | "ids" => {}
+            "special" => {
+                let shown = match value.as_str()? {
+                    "first" => "First line",
+                    "hanging" => "Hanging",
+                    _ => "None",
+                };
+                out.extend([Step::click(At::Choice("Special".to_owned())), item(shown)]);
+            }
+            "specialBy" => number_field(out, "By", &points(value.as_f64()?)),
+            "indentFirst" => {
+                let by = value.as_f64()?;
+                out.extend([Step::click(At::Choice("Special".to_owned())), item(if by < 0.0 { "Hanging" } else { "First line" })]);
+                number_field(out, "By", &points(by.abs()));
+            }
+            "lineSpacing" => {
+                out.extend([Step::click(At::Choice("Line spacing".to_owned())), item("Multiple")]);
+                number_field(out, "At", &number(value.as_f64()?));
+            }
+            "lineSpacingPt" => {
+                out.extend([Step::click(At::Choice("Line spacing".to_owned())), item("Exactly")]);
+                number_field(out, "At", &points(value.as_f64()?));
+            }
+            other => {
+                let name = fields.iter().find(|(id, _)| *id == other)?.1;
+                number_field(out, name, &points(value.as_f64()?));
+            }
+        }
+    }
+    out.push(lowest("OK"));
+    Some(())
+}
+
+/// The shape a command works on: the one it names, else the one selected
+fn one_shape(app: &SlideApp, p: &Value) -> Option<ShapeId> {
+    let ids = named(p);
+    match ids.as_slice() {
+        [id] => Some(*id),
+        [] => match app.session.active()?.selection.shapes.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The steps that select the shape `id` when it is not the selection: its slide, then the shape
+fn select_one(app: &SlideApp, id: ShapeId) -> Vec<Step> {
+    let mut out: Vec<Step> =
+        slide_of(app, id).filter(|slide| *slide != current(app)).map(|slide| Step::click(At::Thumb(slide))).into_iter().collect();
+    if app.session.active().is_none_or(|state| state.selection.shapes != [id]) {
+        out.push(Step::click(At::Shape(id)));
+    }
+    out
+}
+
+/// The menu's submenu opened by its row, then its item, then Esc where the menu stays open
+fn submenu(out: &mut Vec<Step>, opener: &str, row: &str, entry: &str, stays: bool) {
+    out.extend([click(opener), item(row), item(entry)]);
+    if stays {
+        out.push(key(Key::Escape, "Esc"));
+    }
+}
+
+/// The selection pane's row of a shape, the pane opened first
+fn pane_row(app: &SlideApp, out: &mut Vec<Step>, name: String, mods: Mods) -> Option<()> {
+    open_pane(app, out, "selection")?;
+    out.push(Step::new(At::InPane(name, 0), Do::Click(mods)));
+    Some(())
+}
+
+fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out = selecting(app, command, p);
+    match command {
+        "shape.fill" if only(p, &["color", "none"]) => {
+            out.extend(home_unless(app, &["Shape Format"]));
+            colour_menu(&mut out, p, "Shape Fill options", "No Fill")?;
+        }
+        "shape.line" if only(p, &["color", "none", "width", "dash"]) => line(app, &mut out, p)?,
+        "shape.effects" => effects(app, &mut out, p)?,
+        "shape.quickStyle" if only(p, &["index"]) => {
+            out.extend(tab(app, "Shape Format"));
+            out.extend([click("Quick Styles"), item(format!("Quick Style {}", p.get("index")?.as_u64()? + 1))]);
+        }
+        "shape.merge" if only(p, &["op"]) => {
+            out.extend(tab(app, "Shape Format"));
+            let shown = deckcraft_engine::cmd::merge::OPS.iter().find(|(op, _)| Some(*op) == text("op"))?.1;
+            out.extend([click("Merge Shapes"), item(shown)]);
+        }
+        "shape.altText" if only(p, &["text"]) => {
+            out.extend(tab(app, "Shape Format"));
+            out.push(click("Alt Text"));
+            out.push(Step::click(At::DialogField));
+            out.push(ctrl(Key::A, "Ctrl+A"));
+            out.push(typed(text("text")?));
+            out.push(lowest("OK"));
+        }
+        "shape.rename" | "shape.lock" | "shape.visible" | "selection.select" | "selection.showAll" | "selection.hideAll" => {
+            return selection_pane(app, command, p);
+        }
+        "shape.editPoints" => return edit_points(app, p),
+        "shape.movePoint" | "shape.addPoint" | "shape.deletePoint" | "shape.pointType" => return points_of(app, command, p),
+        "shape.move" | "shape.resize" | "shape.rotate" | "shape.setBounds" | "shape.sizePosition" => return by_hand(app, command, p),
+        "shape.connect" => return connect(app, p),
+        "shape.freeform" => return freeform(app, p),
+        "arrange.nudge" => nudge(app, &mut out, p)?,
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+/// The outline's colour, then its weight, then its dashes, each from the outline menu
+fn line(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let format = &["Shape Format"];
+    let mut tabbed = false;
+    if p.get("color").is_some() || p.get("none").is_some() {
+        out.extend(home_unless(app, format));
+        tabbed = true;
+        colour_menu(out, p, "Shape Outline options", "No Outline")?;
+    }
+    if let Some(width) = p.get("width").and_then(Value::as_f64) {
+        let widths = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
+        widths.iter().any(|w| (w - width).abs() < 1e-6).then_some(())?;
+        if !tabbed {
+            out.extend(home_unless(app, format));
+            tabbed = true;
+        }
+        submenu(out, "Shape Outline options", "Weight", &format!("{width} pt"), false);
+    }
+    if let Some(dash) = p.get("dash").and_then(Value::as_str) {
+        let rows = [
+            ("solid", "Solid"),
+            ("sysDot", "Round Dot"),
+            ("sysDash", "Square Dot"),
+            ("dash", "Dash"),
+            ("dashDot", "Dash Dot"),
+            ("lgDash", "Long Dash"),
+            ("lgDashDot", "Long Dash Dot"),
+        ];
+        let shown = rows.iter().find(|(id, _)| *id == dash)?.1;
+        if !tabbed {
+            out.extend(home_unless(app, format));
+        }
+        submenu(out, "Shape Outline options", "Dashes", shown, false);
+    }
+    Some(())
+}
+
+/// One effect from the Shape Effects menu: its submenu, then its item
+fn effects(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let given: Vec<&String> = p.as_object()?.keys().filter(|key| !matches!(key.as_str(), "id" | "ids")).collect();
+    let [effect] = given.as_slice() else { return None };
+    let value = p.get(effect.as_str())?;
+    let pick = |rows: &[(&str, &str)]| rows.iter().find(|(id, _)| Some(*id) == value.as_str()).map(|(_, shown)| (*shown).to_owned());
+    let (row, entry) = match effect.as_str() {
+        "shadow" => (
+            "Shadow",
+            pick(&[
+                ("none", "No Shadow"),
+                ("outer", "Outer"),
+                ("bottom", "Bottom"),
+                ("center", "Centered"),
+                ("inner", "Inner"),
+                ("perspective", "Perspective"),
+            ])?,
+        ),
+        "reflection" => ("Reflection", pick(&[("none", "No Reflection"), ("tight", "Tight"), ("half", "Half"), ("full", "Full")])?),
+        "glow" => ("Glow", glow(value)?),
+        "softEdges" => {
+            let r = value.as_f64()?;
+            [0.0, 1.0, 2.5, 5.0, 10.0, 25.0].contains(&r).then_some(())?;
+            ("Soft Edges", if r == 0.0 { "No Soft Edges".to_owned() } else { format!("{r} pt") })
+        }
+        _ => return None,
+    };
+    out.extend(tab(app, "Shape Format"));
+    submenu(out, "Shape Effects", row, &entry, true);
+    Some(())
+}
+
+/// The Glow submenu's item: none, or a size it offers in the theme's colour (a glow of another colour is not in it)
+fn glow(value: &Value) -> Option<String> {
+    if value.is_null() || value.as_str() == Some("none") {
+        return Some("No Glow".to_owned());
+    }
+    if value.get("color").is_some() {
+        return None;
+    }
+    let r = value.as_f64().or_else(|| value.get("radius").and_then(Value::as_f64))?;
+    [5.0, 8.0, 11.0, 18.0].contains(&r).then(|| format!("{r} pt glow"))
+}
+
+/// The Selection pane: a row's name, its lock and eye, Show All and Hide All
+fn selection_pane(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let mut out = Vec::new();
+    match command {
+        "shape.rename" => {
+            let shape = state.shape(one_shape(app, p)?)?;
+            open_pane(app, &mut out, "selection")?;
+            out.push(Step::new(At::InPane(shape.name.clone(), 0), Do::Double));
+            out.push(ctrl(Key::A, "Ctrl+A"));
+            out.push(typed(p.get("name")?.as_str()?));
+            out.push(key(Key::Enter, "Enter"));
+        }
+        "shape.lock" => {
+            let shape = state.shape(one_shape(app, p)?)?;
+            let lock = p.get("locked").and_then(Value::as_bool).unwrap_or(!shape.locked);
+            (lock != shape.locked).then_some(())?;
+            pane_row(app, &mut out, format!("{} {}", if lock { "Lock" } else { "Unlock" }, shape.name), Mods::NONE)?;
+        }
+        "shape.visible" => {
+            let shape = state.shape(one_shape(app, p)?)?;
+            let show = p.get("visible").and_then(Value::as_bool).unwrap_or(shape.hidden);
+            (show == shape.hidden).then_some(())?;
+            pane_row(app, &mut out, format!("{} {}", if show { "Show" } else { "Hide" }, shape.name), Mods::NONE)?;
+        }
+        "selection.select" => {
+            let shape = state.shape(one_shape(app, p)?)?;
+            let toggle = p.get("toggle").and_then(Value::as_bool) == Some(true) || p.get("add").and_then(Value::as_bool) == Some(true);
+            pane_row(app, &mut out, shape.name.clone(), if toggle { CTRL } else { Mods::NONE })?;
+            return Plan::doc(out).map(Plan::selects);
+        }
+        _ => {
+            pane_row(app, &mut out, if command == "selection.showAll" { "Show All" } else { "Hide All" }.to_owned(), Mods::NONE)?;
+        }
+    }
+    Plan::doc(out)
+}
+
+/// Edit Points from the shape's own menu, or left with Esc
+fn edit_points(app: &SlideApp, p: &Value) -> Option<Plan> {
+    let editing = app.session.tool.edit_points.is_some();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!editing);
+    if !on {
+        return editing.then(|| Plan::doc(vec![key(Key::Escape, "Esc")])).flatten();
+    }
+    let id = one_shape(app, p)?;
+    let mut out: Vec<Step> = select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Thumb(_))).collect();
+    out.extend([Step::context(At::Shape(id)), item("Edit Points")]);
+    Plan::doc(out)
+}
+
+/// A connector from the Shapes gallery, dragged from the site of one shape to the facing site of the other
+fn connect(app: &SlideApp, p: &Value) -> Option<Plan> {
+    let shape_id = |key: &str| p.get(key).and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId);
+    let (from, to) = (shape_id("from")?, shape_id("to")?);
+    if p.get("fromSite").is_some() || p.get("toSite").is_some() {
+        return None;
+    }
+    let (a, b) = (xfrm(app, from)?, xfrm(app, to)?);
+    let (ca, cb) = ((a.x + a.w / 2.0, a.y + a.h / 2.0), (b.x + b.w / 2.0, b.y + b.h / 2.0));
+    let (dx, dy) = (cb.0 - ca.0, cb.1 - ca.1);
+    // The sites facing each other along the longer way between the centres
+    let (start, end) = if dx.abs() >= dy.abs() {
+        let s = dx.signum();
+        ((ca.0 + s * a.w / 2.0, ca.1), (cb.0 - s * b.w / 2.0, cb.1))
+    } else {
+        let s = dy.signum();
+        ((ca.0, ca.1 + s * a.h / 2.0), (cb.0, cb.1 - s * b.h / 2.0))
+    };
+    let mut out: Vec<Step> = tab(app, "Insert").into_iter().collect();
+    out.extend([click("Shapes"), item(preset("straightConnector1")?)]);
+    out.push(Step::drag(At::SlidePoint(start.0, start.1), At::SlidePoint(end.0, end.1)));
+    Plan::doc(out)
+}
+
+/// Freeform or Curve from the Shapes gallery, a click at each point, a double click at the last (or a click back on
+/// the first, to close it)
+fn freeform(app: &SlideApp, p: &Value) -> Option<Plan> {
+    let points: Vec<(f64, f64)> =
+        p.get("points")?.as_array()?.iter().filter_map(|at| Some((at.as_array()?.first()?.as_f64()?, at.get(1)?.as_f64()?))).collect();
+    let (first, last) = (*points.first()?, points.len().checked_sub(1).filter(|last| *last > 0)?);
+    let smooth = p.get("smooth").and_then(Value::as_bool) == Some(true);
+    let closed = p.get("closed").and_then(Value::as_bool) == Some(true);
+    let mut out: Vec<Step> = tab(app, "Insert").into_iter().collect();
+    out.extend([click("Shapes"), item(if smooth { "Curve" } else { "Freeform: Shape" })]);
+    for (i, (x, y)) in points.iter().enumerate() {
+        let at = At::SlidePoint(*x, *y);
+        out.push(if i == last && !closed { Step::new(at, Do::Double) } else { Step::click(at) });
+    }
+    if closed {
+        out.push(Step::click(At::SlidePoint(first.0, first.1)));
+    }
+    Plan::doc(out)
+}
+
+/// The arrow keys, 6 points a press
+fn nudge(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let (dx, dy) = (p.get("dx").and_then(Value::as_f64).unwrap_or(0.0), p.get("dy").and_then(Value::as_f64).unwrap_or(0.0));
+    let presses = |d: f64| (d / 6.0).round() as i64;
+    let whole = |d: f64| (d - presses(d) as f64 * 6.0).abs() < 1e-6;
+    (whole(dx) && whole(dy)).then_some(())?;
+    if let [id] = named(p).as_slice() {
+        *out = select_one(app, *id);
+    }
+    for (d, plus, minus) in [(dx, (Key::ArrowRight, "→"), (Key::ArrowLeft, "←")), (dy, (Key::ArrowDown, "↓"), (Key::ArrowUp, "↑"))] {
+        let (k, shown) = if d > 0.0 { plus } else { minus };
+        out.extend((0..presses(d).unsigned_abs()).map(|_| key(k, shown)));
+    }
+    Some(())
+}
+
+/// Edit Points: the shape's own menu opens it; a vertex is dragged, or right-clicked for its menu
+fn points_of(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let id = one_shape(app, p)?;
+    if p.get("path").and_then(Value::as_u64).is_some_and(|path| path != 0) {
+        return None;
+    }
+    let mut out: Vec<Step> = select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Thumb(_))).collect();
+    let mut chain = Vec::new();
+    if app.session.tool.edit_points != Some(id) {
+        out.extend([Step::context(At::Shape(id)), item("Edit Points")]);
+        chain.push(("shape.editPoints".to_owned(), json!({"on": true, "id": id.0})));
+    }
+    let index = |key: &str| p.get(key).and_then(Value::as_u64).map(|at| at as usize);
+    match command {
+        "shape.movePoint" => {
+            out.push(Step::drag(At::Vertex(id, index("index")?), At::SlidePoint(p.get("x")?.as_f64()?, p.get("y")?.as_f64()?)));
+        }
+        "shape.deletePoint" => out.extend([Step::context(At::Vertex(id, index("index")?)), item("Delete Point")]),
+        "shape.pointType" => {
+            let shown = match p.get("type")?.as_str()? {
+                "smooth" => "Smooth Point",
+                "straight" => "Straight Point",
+                _ => "Corner Point",
+            };
+            out.extend([Step::context(At::Vertex(id, index("index")?)), item(shown)]);
+        }
+        _ => {
+            if p.get("t").and_then(Value::as_f64).is_some_and(|t| (t - 0.5).abs() > 1e-6) {
+                return None;
+            }
+            out.extend([Step::context(At::Segment(id, index("segment")?)), item("Add Point")]);
+        }
+    }
+    chain.push((command.to_owned(), p.clone()));
+    let mut plan = Plan::doc(out)?;
+    plan.chain = Some(chain);
+    Some(plan)
+}
+
+/// Moves, sizes and turns done by hand: the shape dragged, a handle dragged, the rotation knob dragged round; a
+/// turned shape's size, and a scale, typed in the ribbon's Size boxes
+fn by_hand(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let id = one_shape(app, p)?;
+    let x = xfrm(app, id)?;
+    let num = |key: &str| p.get(key).and_then(Value::as_f64);
+    if p.get("lockAspect").is_some() || p.get("gesture").is_some() {
+        return None;
+    }
+    let mut out: Vec<Step> = select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Thumb(_))).collect();
+    let (nx, ny) = match command {
+        "shape.move" => (num("x").unwrap_or(x.x + num("dx").unwrap_or(0.0)), num("y").unwrap_or(x.y + num("dy").unwrap_or(0.0))),
+        _ => (num("x").unwrap_or(x.x), num("y").unwrap_or(x.y)),
+    };
+    let (w, h) = (num("w").unwrap_or(x.w), num("h").unwrap_or(x.h));
+    let rot = match command {
+        "shape.rotate" => num("deg").or_else(|| num("by").map(|by| x.rot + by))?,
+        _ => num("rot").unwrap_or(x.rot),
+    };
+    if command == "shape.sizePosition" && (p.get("scaleW").is_some() || p.get("scaleH").is_some()) {
+        if ["x", "y", "w", "h", "rot"].iter().any(|key| p.get(*key).is_some()) {
+            return None;
+        }
+        out.extend(select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Shape(_))));
+        out.extend(tab(app, "Shape Format"));
+        out.push(click("Size and Position…"));
+        for (key_name, field_name) in [("scaleH", "Scale Height"), ("scaleW", "Scale Width")] {
+            if let Some(value) = num(key_name) {
+                number_field(&mut out, field_name, &format!("{}%", number(value)));
+            }
+        }
+        out.push(lowest("OK"));
+        return Plan::doc(out);
+    }
+    let moved = (nx - x.x).abs() > 0.01 || (ny - x.y).abs() > 0.01;
+    let sized = (w - x.w).abs() > 0.01 || (h - x.h).abs() > 0.01;
+    let turned = (rot - x.rot).abs() > 0.01;
+    if moved {
+        out.push(Step::drag(At::Shape(id), At::MovedTo(id, nx, ny)));
+    }
+    if sized {
+        if x.rot.abs() > 0.01 || turned {
+            // A turned shape keeps its centre as it is sized: the Size boxes do it
+            out.extend(select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Shape(_))));
+            out.extend(tab(app, "Shape Format"));
+            for (value, now, field_name) in [(h, x.h, "Height"), (w, x.w, "Width")] {
+                if (value - now).abs() > 0.01 {
+                    typed_field(&mut out, At::Field(field_name.to_owned(), Find::First), &points(value), true);
+                }
+            }
+        } else {
+            if !moved {
+                out.extend(select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Shape(_))));
+            }
+            let handle = match ((w - x.w).abs() > 0.01, (h - x.h).abs() > 0.01) {
+                (true, true) => 4,
+                (true, false) => 3,
+                _ => 5,
+            };
+            out.push(Step::drag(At::Handle(id, handle), At::SlidePoint(nx + w, ny + h)));
+        }
+    }
+    if turned {
+        if !moved && !sized {
+            out.extend(select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Shape(_))));
+        }
+        out.push(Step::drag(At::Knob(id), At::KnobAt(id, rot)));
+    }
+    Plan::doc(out).map(Plan::lenient)
+}
+
+/// A new object's box: once it is in, dragged by its middle to the box's place and by its corner to the box's size
+fn into_box(out: &mut Vec<Step>, p: &Value, text_box: bool) -> Option<()> {
+    let Some(rect) = p.get("rect") else { return Some(()) };
+    let at = |i: usize| rect.get(i).and_then(Value::as_f64);
+    let (x, y, w, h) = (at(0)?, at(1)?, at(2)?, at(3)?);
+    // A text box's height follows its text
+    out.push(Step::drag(At::Sel(Spot::Handle(4)), At::Sel(if text_box { Spot::Wide(w) } else { Spot::Sized(w, h) })));
+    out.push(Step::drag(At::Sel(Spot::Centre), At::Sel(Spot::MovedTo(x, y))));
+    Some(())
+}
+
+fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out: Vec<Step> = tab(app, "Insert").into_iter().collect();
+    match command {
+        "insert.textBox" if only(p, &["rect", "text"]) => {
+            out.push(click("Text Box"));
+            if let Some(value) = text("text").filter(|value| !value.is_empty()) {
+                out.push(typed(value));
+            }
+            out.push(key(Key::Escape, "Esc"));
+            into_box(&mut out, p, true)?;
+        }
+        "insert.table" if only(p, &["rows", "cols", "rect"]) => {
+            let (rows, cols) = (p.get("rows")?.as_u64()?, p.get("cols")?.as_u64()?);
+            if rows > 8 || cols > 10 {
+                return None;
+            }
+            out.extend([click("Table options"), item(format!("{cols}x{rows} Table"))]);
+            into_box(&mut out, p, false)?;
+        }
+        "insert.chart" if only(p, &["type", "rect"]) => {
+            let rows = [
+                ("column", "Clustered Column"),
+                ("bar", "Clustered Bar"),
+                ("line", "Line"),
+                ("pie", "Pie"),
+                ("doughnut", "Doughnut"),
+                ("area", "Area"),
+                ("scatter", "Scatter"),
+            ];
+            let shown = rows.iter().find(|(id, _)| *id == text("type").unwrap_or("column"))?.1;
+            out.extend([click("Chart"), item(shown)]);
+            into_box(&mut out, p, false)?;
+        }
+        "insert.icon" if only(p, &["name", "rect"]) => {
+            let icon = deckcraft_engine::icons::find(text("name")?)?;
+            out.push(click("Icons"));
+            typed_field(&mut out, At::Field("Search icons".to_owned(), Find::First), &icon.label.to_lowercase(), false);
+            out.push(item(icon.label));
+            into_box(&mut out, p, false)?;
+        }
+        "insert.smartArt" if only(p, &["kind", "items"]) => {
+            let rows = [
+                ("list", "Basic List"),
+                ("process", "Basic Process"),
+                ("cycle", "Basic Cycle"),
+                ("hierarchy", "Hierarchy"),
+                ("pyramid", "Pyramid"),
+                ("matrix", "Matrix"),
+            ];
+            let shown = rows.iter().find(|(id, _)| Some(*id) == text("kind"))?.1;
+            out.extend([click("Diagram"), lowest(shown)]);
+            if let Some(items) = p.get("items").and_then(Value::as_array) {
+                let lines: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
+                if lines.iter().any(|line| line.starts_with('\t')) {
+                    return None;
+                }
+                typed_field(&mut out, At::Field("Diagram items".to_owned(), Find::Lowest), &lines.join("\n"), false);
+            }
+            out.push(lowest("Insert"));
+        }
+        "insert.wordArt" if only(p, &["text", "style"]) => {
+            let style = p.get("style").and_then(Value::as_u64).unwrap_or(0);
+            out.extend([click("Decorative Text"), item(format!("Decorative Text style {}", style + 1))]);
+            if let Some(value) = text("text") {
+                out.push(ctrl(Key::A, "Ctrl+A"));
+                out.push(typed(value));
+            }
+            out.push(key(Key::Escape, "Esc"));
+        }
+        "insert.hyperlink" if only(p, &["url"]) => {
+            let mut steps = selecting(app, command, p);
+            steps.append(&mut out);
+            out = steps;
+            out.push(click("Link"));
+            typed_field(&mut out, At::Field("Address:".to_owned(), Find::Lowest), text("url")?, false);
+            out.push(lowest("OK"));
+        }
+        "insert.dateTime" if text("format").is_none_or(|format| format == "datetime1") && only(p, &["format"]) => {
+            out.extend([click("Date & Time"), lowest("OK")]);
+        }
+        "insert.slideNumber" => out.push(click("Slide Number")),
+        "insert.actionButton" if only(p, &["kind", "rect"]) => {
+            p.get("rect")?;
+            out.extend([click("Shapes"), item(format!("Action Button: {}", text("kind")?))]);
+            out.push(Step::new(At::NewBox, Do::Drag));
+        }
+        _ => return None,
+    }
+    Plan::doc(out).map(Plan::lenient)
+}
+
+/// The table a command works on, its cell `[r, c]` from the values' key
+fn cell(p: &Value, key: &str) -> Option<(usize, usize)> {
+    let at = p.get(key)?.as_array()?;
+    Some((at.first()?.as_u64()? as usize, at.get(1)?.as_u64()? as usize))
+}
+
+fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let id = named(p)
+        .first()
+        .copied()
+        .or_else(|| state.selection.shapes.first().copied())
+        .or_else(|| state.selection.text.as_ref().map(|text| text.shape))?;
+    let mut out: Vec<Step> = select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Thumb(_))).collect();
+    let selected = state.selection.shapes.contains(&id) || state.selection.text.as_ref().is_some_and(|text| text.shape == id);
+    let pick = |out: &mut Vec<Step>| {
+        if !selected {
+            out.push(Step::click(At::Shape(id)));
+        }
+    };
+    match command {
+        "table.merge" | "table.selectCells" => {
+            let (from, to) = (cell(p, "from")?, cell(p, "to")?);
+            pick(&mut out);
+            out.push(Step::drag(At::Cell(id, from.0, from.1), At::Cell(id, to.0, to.1)));
+            if command == "table.merge" {
+                out.extend(tab(app, "Layout"));
+                out.push(click("Merge Cells"));
+            }
+        }
+        "table.split" => {
+            let at = cell(p, "cell")?;
+            pick(&mut out);
+            out.push(Step::click(At::Cell(id, at.0, at.1)));
+            out.extend(tab(app, "Layout"));
+            out.push(click("Split Cells"));
+        }
+        "table.cellFill" if p.get("cells").is_none() => {
+            pick(&mut out);
+            out.extend(tab(app, "Table Design"));
+            colour_menu(&mut out, p, "Shading options", "No Fill")?;
+        }
+        "table.cellAlign" => {
+            pick(&mut out);
+            if let Some(align) = p.get("align").and_then(Value::as_str) {
+                if p.get("anchor").is_some() {
+                    return None;
+                }
+                out.extend(tab(app, "Home"));
+                let rows = [("left", "Align Left"), ("center", "Center"), ("right", "Align Right"), ("justify", "Justify")];
+                out.push(click(rows.iter().find(|(id, _)| *id == align)?.1));
+            } else {
+                out.extend(tab(app, "Layout"));
+                let shown = match p.get("anchor").and_then(Value::as_str) {
+                    Some("middle") => "Center",
+                    Some("bottom") => "Bottom",
+                    _ => "Top",
+                };
+                out.push(lowest(shown));
+            }
+        }
+        "table.options" => {
+            let given: Vec<(&String, &Value)> = p.as_object()?.iter().filter(|(key, _)| key.as_str() != "id").collect();
+            let [(name, want)] = given.as_slice() else { return None };
+            let table = match &state.shape(id)?.kind {
+                deckcraft_model::ShapeKind::Table(table) => table.clone(),
+                _ => return None,
+            };
+            let (now, shown) = match name.as_str() {
+                "headerRow" => (table.first_row, "Header Row"),
+                "totalRow" => (table.last_row, "Total Row"),
+                "bandedRows" => (table.band_row, "Banded Rows"),
+                "firstColumn" => (table.first_col, "First Column"),
+                "lastColumn" => (table.last_col, "Last Column"),
+                _ => return None,
+            };
+            if want.as_bool()? == now {
+                return None;
+            }
+            pick(&mut out);
+            out.extend(tab(app, "Table Design"));
+            out.push(click(shown));
+        }
+        "table.borders" => {
+            let which = [
+                ("none", "No Border"),
+                ("all", "All Borders"),
+                ("outside", "Outside Borders"),
+                ("inside", "Inside Borders"),
+                ("top", "Top Border"),
+                ("bottom", "Bottom Border"),
+                ("left", "Left Border"),
+                ("right", "Right Border"),
+                ("insideH", "Inside Horizontal Border"),
+                ("insideV", "Inside Vertical Border"),
+            ];
+            let shown = which.iter().find(|(id, _)| Some(*id) == p.get("which").and_then(Value::as_str))?.1;
+            if !only(p, &["which", "color", "width"]) {
+                return None;
+            }
+            pick(&mut out);
+            out.extend(tab(app, "Table Design"));
+            // The pen first, then the border it draws
+            if p.get("color").is_some() {
+                out.extend([click("Borders"), item("Pen Color")]);
+                let color = hex(p)?;
+                let standard =
+                    craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
+                match standard {
+                    Some((_, name)) => out.push(item(*name)),
+                    None => typed_field(&mut out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+                }
+            }
+            if let Some(width) = p.get("width").and_then(Value::as_f64) {
+                if ![0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
+                    return None;
+                }
+                out.extend([click("Borders"), item("Pen Weight"), item(format!("{width} pt"))]);
+            }
+            out.extend([click("Borders"), item(shown)]);
+        }
+        "table.drawLine" => {
+            let (from, to) = (p.get("from")?.as_array()?, p.get("to")?.as_array()?);
+            let at = |v: &Vec<Value>| Some(At::SlidePoint(v.first()?.as_f64()?, v.get(1)?.as_f64()?));
+            pick(&mut out);
+            out.extend(tab(app, "Table Design"));
+            out.push(click("Draw Table"));
+            out.push(Step::drag(at(from)?, at(to)?));
+            out.push(click("Draw Table"));
+        }
+        "table.eraseLine" => {
+            let at = p.get("at")?.as_array()?;
+            pick(&mut out);
+            out.extend(tab(app, "Table Design"));
+            out.push(click("Table Eraser"));
+            out.push(Step::click(At::SlidePoint(at.first()?.as_f64()?, at.get(1)?.as_f64()?)));
+            out.push(click("Table Eraser"));
+        }
+        "table.columnWidth" | "table.rowHeight" if p.get("keepTotal").is_none() => {
+            let x = xfrm(app, id)?;
+            let table = match &state.shape(id)?.kind {
+                deckcraft_model::ShapeKind::Table(table) => table.clone(),
+                _ => return None,
+            };
+            pick(&mut out);
+            if command == "table.columnWidth" {
+                let col = p.get("col")?.as_u64()? as usize;
+                let left: f64 = table.cols.iter().take(col + 1).sum();
+                let width = p.get("width")?.as_f64()?;
+                let edge = x.x + left;
+                let y = x.y + table.rows.first()?.height / 2.0;
+                out.push(Step::drag(At::SlidePoint(edge, y), At::SlidePoint(edge + width - table.cols.get(col)?, y)));
+            } else {
+                let row = p.get("row")?.as_u64()? as usize;
+                let top: f64 = table.rows.iter().take(row + 1).map(|row| row.height).sum();
+                let height = p.get("height")?.as_f64()?;
+                let edge = x.y + top;
+                let x_at = x.x + table.cols.first()? / 2.0;
+                out.push(Step::drag(At::SlidePoint(x_at, edge), At::SlidePoint(x_at, edge + height - table.rows.get(row)?.height)));
+            }
+        }
+        _ => return None,
+    }
+    Plan::doc(out).map(Plan::lenient)
+}
+
+fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out = selecting(app, command, p);
+    if command.starts_with("transition.") {
+        return transitions(app, command, p);
+    }
+    match command {
+        "chart.type" if only(p, &["type"]) => {
+            use deckcraft_model::chart::ChartType;
+            let kind = ChartType::MAIN
+                .iter()
+                .chain(ChartType::OFFICE_2016.iter())
+                .find(|kind| format!("{kind:?}").eq_ignore_ascii_case(text("type").unwrap_or("")))?;
+            out.extend(tab(app, "Chart Design"));
+            out.extend([click("Change Chart Type"), item(kind.label())]);
+        }
+        "animation.add" if only(p, &["effect", "class"]) => {
+            if text("class").is_some_and(|class| !matches!(class, "entr" | "entrance")) {
+                return None;
+            }
+            let shown = deckcraft_model::anim::ANIMATIONS.iter().find(|row| Some(row.0) == text("effect"))?.1;
+            out.extend(tab(app, "Animations"));
+            out.extend([click("Add Animation"), item(shown)]);
+        }
+        "animation.timing" if only(p, &["index", "start", "duration", "delay"]) => {
+            let slide = state.doc.slides.get(state.selection.slide)?;
+            let index = p.get("index").and_then(Value::as_u64).map(|at| at as usize);
+            // The ribbon's Timing boxes work on the first effect of the selected shape
+            let effect = match index {
+                Some(at) => slide.animations.get(at)?,
+                None => slide.animations.iter().find(|anim| state.selection.shapes.first() == Some(&anim.shape))?,
+            };
+            let first = slide.animations.iter().position(|anim| anim.shape == effect.shape)?;
+            if index.is_some_and(|at| at != first) {
+                return None;
+            }
+            out = select_one(app, effect.shape);
+            out.extend(tab(app, "Animations"));
+            if let Some(start) = text("start") {
+                let shown = match start {
+                    "withPrevious" => "With Previous",
+                    "afterPrevious" => "After Previous",
+                    _ => "On Click",
+                };
+                out.extend([Step::click(At::Choice("Start".to_owned())), item(shown)]);
+            }
+            for (key_name, field_name) in [("duration", "Duration"), ("delay", "Delay")] {
+                if let Some(ms) = p.get(key_name).and_then(Value::as_f64) {
+                    typed_field(&mut out, At::Field(field_name.to_owned(), Find::First), &number(ms / 1000.0), true);
+                }
+            }
+        }
+        "animation.preview" => {
+            out.extend(tab(app, "Animations"));
+            out.push(click("Preview"));
+            return Plan::ui(out, Check::Pane(app.ui.pane.clone()));
+        }
+        "animation.remove" | "animation.move" if p.get("index").is_some() => {
+            let slide = state.doc.slides.get(state.selection.slide)?;
+            let at = p.get("index")?.as_u64()? as usize;
+            let effect = slide.animations.get(at)?;
+            // A pane row is named by its shape: the effect must be its shape's first
+            if slide.animations.iter().position(|anim| anim.shape == effect.shape) != Some(at) {
+                return None;
+            }
+            let name = state.shape(effect.shape)?.name.clone();
+            let entry = if command == "animation.remove" {
+                "Remove"
+            } else {
+                match p.get("to")?.as_u64()? as i64 - at as i64 {
+                    -1 => "Move Up",
+                    1 => "Move Down",
+                    _ => return None,
+                }
+            };
+            let mut out = Vec::new();
+            open_pane(app, &mut out, "animation")?;
+            out.extend([Step::new(At::InPane(name, 0), Do::Context), item(entry)]);
+            return Plan::doc(out);
+        }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+/// The Transitions tab: the gallery, Effect Options, the timing boxes and Sound
+fn transitions(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out = selecting(app, command, p);
+    match command {
+        "transition.set" if only(p, &["kind", "option", "duration", "index"]) => {
+            if p.get("index").and_then(Value::as_u64).is_some_and(|at| at as usize != state.selection.slide) {
+                return None;
+            }
+            let kind = text("kind")?;
+            let shown = deckcraft_model::anim::TRANSITIONS.iter().find(|row| row.0 == kind)?.1;
+            out.extend(tab(app, "Transitions"));
+            out.push(click(shown));
+            if let Some(option) = text("option") {
+                out.extend([click("Effect Options"), item(deckcraft_model::anim::transition_option_label(kind, option))]);
+            }
+            if let Some(ms) = p.get("duration").and_then(Value::as_f64) {
+                typed_field(&mut out, At::Field("Duration".to_owned(), Find::First), &number(ms / 1000.0), true);
+            }
+        }
+        "transition.options" if only(p, &["option"]) => {
+            let kind = state.doc.slides.get(state.selection.slide)?.transition.as_ref()?.kind.clone();
+            out.extend(tab(app, "Transitions"));
+            out.extend([click("Effect Options"), item(deckcraft_model::anim::transition_option_label(&kind, text("option")?))]);
+        }
+        "transition.timing" if only(p, &["duration", "after"]) => {
+            out.extend(tab(app, "Transitions"));
+            if let Some(ms) = p.get("duration").and_then(Value::as_f64) {
+                typed_field(&mut out, At::Field("Duration".to_owned(), Find::First), &number(ms / 1000.0), true);
+            }
+            if let Some(ms) = p.get("after").and_then(Value::as_f64) {
+                let on =
+                    state.doc.slides.get(state.selection.slide)?.transition.as_ref().is_some_and(|transition| transition.advance_after_ms.is_some());
+                if !on {
+                    out.push(Step::click(At::Check("After".to_owned())));
+                }
+                typed_field(&mut out, At::Field("After".to_owned(), Find::Lowest), &number(ms / 1000.0), true);
+            }
+        }
+        "transition.sound" => {
+            let shown = if p.get("none").and_then(Value::as_bool) == Some(true) {
+                "[No Sound]".to_owned()
+            } else {
+                if !only(p, &["builtin"]) {
+                    return None;
+                }
+                let rows = [
+                    ("chime", "Chime"),
+                    ("click", "Click"),
+                    ("camera", "Camera"),
+                    ("whoosh", "Whoosh"),
+                    ("drumRoll", "Drum Roll"),
+                    ("laser", "Laser"),
+                ];
+                rows.iter().find(|(id, _)| Some(*id) == text("builtin"))?.1.to_owned()
+            };
+            out.extend(tab(app, "Transitions"));
+            out.extend([Step::click(At::Choice("Sound".to_owned())), item(shown)]);
+        }
+        "transition.applyAll" => {
+            out.extend(tab(app, "Transitions"));
+            out.push(click("Apply To All"));
+        }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let graphic = deckcraft_engine::cmd::smartart::selected(state);
+    let row = |rows: &[(&str, &str)], key: &str| rows.iter().find(|(id, _)| Some(*id) == text(key)).map(|(_, shown)| (*shown).to_owned());
+    let mut out = selecting(app, command, p);
+    let in_text_pane = |out: &mut Vec<Step>, index: usize| {
+        if find_pane_open(app) {
+            out.push(click("Text Pane"));
+        }
+        out.push(Step::click(At::Nth("Diagram text".to_owned(), index)));
+    };
+    match command {
+        "smartArt.addNode" if only(p, &["position"]) => {
+            graphic?;
+            let rows = [
+                ("after", "Add Shape After"),
+                ("before", "Add Shape Before"),
+                ("above", "Add Shape Above"),
+                ("below", "Add Shape Below"),
+                ("assistant", "Add Assistant"),
+            ];
+            out.extend(tab(app, "Diagram Design"));
+            out.extend([click("Add Shape"), item(row(&rows, "position").unwrap_or_else(|| "Add Shape After".to_owned()))]);
+        }
+        "smartArt.layout" | "smartArt.colors" | "smartArt.style" => {
+            graphic?;
+            out.extend(tab(app, "Diagram Design"));
+            let (opener, shown) = match command {
+                "smartArt.layout" => ("Layouts", row(&deckcraft_engine::cmd::smartart::LAYOUTS, "kind")?),
+                "smartArt.colors" => ("Change Colors", row(&deckcraft_engine::cmd::smartart::COLORS, "colors")?),
+                _ => ("Diagram Styles", row(&deckcraft_engine::cmd::smartart::STYLES, "style")?),
+            };
+            out.extend([click(opener), item(shown)]);
+        }
+        "smartArt.toText" | "smartArt.toShapes" => {
+            graphic?;
+            out.extend(tab(app, "Diagram Design"));
+            out.extend([click("Convert"), item(if command == "smartArt.toText" { "Convert to Text" } else { "Convert to Shapes" })]);
+        }
+        "smartArt.promote" | "smartArt.demote" | "smartArt.removeNode" => {
+            graphic?;
+            out.extend(tab(app, "Diagram Design"));
+            in_text_pane(&mut out, p.get("index")?.as_u64()? as usize);
+            out.push(match command {
+                "smartArt.promote" => click("Promote"),
+                "smartArt.demote" => click("Demote"),
+                _ => lowest("Remove"),
+            });
+        }
+        "smartArt.setNodes" if only(p, &["index", "text"]) => {
+            graphic?;
+            out.extend(tab(app, "Diagram Design"));
+            in_text_pane(&mut out, p.get("index")?.as_u64()? as usize);
+            out.push(ctrl(Key::A, "Ctrl+A"));
+            out.push(typed(text("text")?));
+            out.push(key(Key::Tab, "Tab"));
+        }
+        "smartArt.fromText" if only(p, &["kind"]) => {
+            let kind = text("kind").unwrap_or("list");
+            let shown = deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(id, _)| *id == kind)?.1;
+            out.extend(tab(app, "Home"));
+            out.extend([click("Convert to Diagram"), item(shown)]);
+        }
+        _ => return None,
+    }
+    Plan::doc(out).map(Plan::lenient)
+}
+
+/// Whether the diagram's text pane needs its button: its rows do not show yet
+fn find_pane_open(app: &SlideApp) -> bool {
+    !app.ui.pane.as_deref().is_some_and(|pane| pane == "smartart")
+}
+
+fn design(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out: Vec<Step> = Vec::new();
+    match command {
+        "design.background" if p.get("color").is_some() && only(p, &["color", "all"]) => {
+            open_pane(app, &mut out, "background")?;
+            out.push(Step::click(At::InPane("Solid fill".to_owned(), 0)));
+            colour_menu(&mut out, p, "Color color", "Automatic")?;
+            if p.get("all").and_then(Value::as_bool) == Some(true) {
+                out.push(Step::click(At::InPane("Apply to All".to_owned(), 0)));
+            }
+        }
+        "design.background" if only(p, &["style"]) => {
+            out.extend(tab(app, "Design"));
+            out.extend([click("Background Styles"), item(format!("Style {}", p.get("style")?.as_u64()?))]);
+        }
+        "design.background" if only(p, &["reset"]) => {
+            out.extend(tab(app, "Design"));
+            out.extend([click("Background Styles"), item("Reset Slide Background")]);
+        }
+        "design.hideBackgroundGraphics" => {
+            let slide = state.doc.slides.get(state.selection.slide)?;
+            let hidden = !slide.show_master_shapes;
+            if p.get("hide").and_then(Value::as_bool).unwrap_or(!hidden) == hidden {
+                return None;
+            }
+            open_pane(app, &mut out, "background")?;
+            out.push(Step::click(At::InPane("Hide background graphics".to_owned(), 0)));
+        }
+        "design.headerFooter" if only(p, &["date", "slideNumber", "footer", "footerText", "hideOnTitle", "all"]) => {
+            let hf = &state.doc.header_footer;
+            let all = p.get("all").and_then(Value::as_bool) != Some(false);
+            out.extend(tab(app, "Insert"));
+            out.push(click("Header & Footer"));
+            for (key_name, now, shown) in [
+                ("date", hf.date, "Date and time"),
+                ("slideNumber", hf.slide_number, "Slide number"),
+                ("footer", hf.footer, "Footer"),
+                ("hideOnTitle", hf.hide_on_title, "Don't show on title slide"),
+            ] {
+                if p.get(key_name).and_then(Value::as_bool).is_some_and(|want| want != now) {
+                    out.push(Step::click(At::Check(shown.to_owned())));
+                }
+            }
+            let footer_text = text("footerText").map_or_else(|| hf.footer_text.clone(), str::to_owned);
+            if footer_text != hf.footer_text {
+                typed_field(&mut out, At::Field("Footer text:".to_owned(), Find::Lowest), &footer_text, false);
+            }
+            out.push(lowest(if all { "Apply to All" } else { "Apply" }));
+            let chain = vec![(
+                "design.headerFooter".to_owned(),
+                json!({
+                    "date": p.get("date").and_then(Value::as_bool).unwrap_or(hf.date),
+                    "dateText": hf.date_text,
+                    "slideNumber": p.get("slideNumber").and_then(Value::as_bool).unwrap_or(hf.slide_number),
+                    "footer": p.get("footer").and_then(Value::as_bool).unwrap_or(hf.footer),
+                    "footerText": footer_text,
+                    "hideOnTitle": p.get("hideOnTitle").and_then(Value::as_bool).unwrap_or(hf.hide_on_title),
+                    "all": all,
+                }),
+            )];
+            let mut plan = Plan::doc(out)?;
+            plan.chain = Some(chain);
+            return Some(plan);
+        }
+        "design.applyIdea" if only(p, &["id", "slide"]) => {
+            let index = p.get("slide").and_then(Value::as_u64).map_or(state.selection.slide, |at| at as usize);
+            let ideas = deckcraft_engine::cmd::ideas::ideas_for(&state.doc, index);
+            let shown = ideas.iter().find(|(id, _)| Some(*id) == text("id"))?.1.to_string();
+            if index != state.selection.slide {
+                out.push(Step::click(At::Thumb(index)));
+            }
+            open_pane(app, &mut out, "designer")?;
+            out.push(Step::click(At::InPane(shown, 0)));
+            return Plan::doc(out).map(Plan::lenient);
+        }
+        "design.slideSize" if only(p, &["preset"]) => {
+            let rows = [("standard", "Standard (4:3)"), ("widescreen", "Widescreen (16:9)")];
+            let shown = rows.iter().find(|(id, _)| Some(*id) == text("preset"))?.1;
+            out.extend(tab(app, "Design"));
+            out.extend([click("Slide Size"), item(shown)]);
+        }
+        "design.theme" if only(p, &["name"]) => {
+            let name = text("name")?;
+            out.extend(tab(app, "Design"));
+            // A theme the gallery does not show is in its More grid
+            if find(ctx, name, Find::First).is_none() || app.ui.tab != "Design" {
+                out.push(Step::click(At::Named("More".to_owned(), Find::Leftmost)));
+            }
+            out.push(item(name));
+        }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+fn comments(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let index = || p.get("index").and_then(Value::as_u64).map(|at| at as usize);
+    let mut out: Vec<Step> = Vec::new();
+    match command {
+        "comment.add" if only(p, &["text", "id"]) => {
+            if let Some(id) = named(p).first() {
+                out.extend(select_one(app, *id));
+            }
+            out.extend(tab(app, "Review"));
+            out.push(click("New Comment"));
+            typed_field(&mut out, At::Field("Comment".to_owned(), Find::Lowest), text("text")?, false);
+            out.push(lowest("Post"));
+        }
+        "comment.reply" => {
+            open_pane(app, &mut out, "comments")?;
+            out.push(Step::click(At::InPane("Add a reply".to_owned(), index()?)));
+            out.push(typed(text("text")?));
+            out.push(key(Key::Enter, "Enter"));
+        }
+        "comment.resolve" if p.get("resolved").and_then(Value::as_bool) != Some(false) => {
+            open_pane(app, &mut out, "comments")?;
+            out.push(Step::click(At::InPane("Resolve".to_owned(), index()?)));
+        }
+        "comment.delete" if p.get("all").is_none() => {
+            open_pane(app, &mut out, "comments")?;
+            out.push(Step::click(At::InPane("Delete".to_owned(), index()?)));
+        }
+        "comment.next" if only(p, &[]) => {
+            out.extend(tab(app, "Review"));
+            out.push(click("Next"));
+            return Plan::doc(out).map(Plan::lenient);
+        }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+/// A free spot on the slide: a point no shape covers, near its top left
+fn free_spot(app: &SlideApp) -> Option<(f64, f64)> {
+    let state = app.session.active()?;
+    let slide = state.doc.slides.get(state.selection.slide)?;
+    let size = state.doc.slide_size;
+    let covered = |x: f64, y: f64| {
+        slide.shapes.iter().any(|shape| {
+            let b = deckcraft_engine::cmd::xfrm_of(&state.doc, &state.selection, shape);
+            x >= b.x - 4.0 && x <= b.x + b.w + 4.0 && y >= b.y - 4.0 && y <= b.y + b.h + 4.0
+        })
+    };
+    (1..10).flat_map(|i| (1..10).map(move |j| (size.width * f64::from(j) / 10.0, size.height * f64::from(i) / 10.0))).find(|(x, y)| !covered(*x, *y))
+}
+
+fn guides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let size = state.doc.slide_size;
+    let mut out = Vec::new();
+    match command {
+        "guide.add" if only(p, &["vertical", "pos"]) => {
+            let vertical = p.get("vertical")?.as_bool()?;
+            let (x, y) = free_spot(app)?;
+            out.extend([
+                Step::context(At::SlidePoint(x, y)),
+                item("Grid and Guides"),
+                item(if vertical { "Add Vertical Guide" } else { "Add Horizontal Guide" }),
+            ]);
+            let middle = if vertical { size.width / 2.0 } else { size.height / 2.0 };
+            if let Some(pos) = p.get("pos").and_then(Value::as_f64).filter(|pos| (pos - middle).abs() > 0.01) {
+                out.push(Step::drag(At::Guide(state.doc.guides.len()), At::GuideAt(state.doc.guides.len(), pos)));
+            }
+        }
+        "guide.move" => {
+            let index = p.get("index")?.as_u64()? as usize;
+            state.doc.guides.get(index)?;
+            out.push(Step::drag(At::Guide(index), At::GuideAt(index, p.get("pos")?.as_f64()?)));
+        }
+        "guide.delete" => {
+            let index = p.get("index")?.as_u64()? as usize;
+            state.doc.guides.get(index)?;
+            // Dragged off the slide past its top or left side
+            out.push(Step::drag(At::Guide(index), At::GuideAt(index, -60.0)));
+        }
+        _ => return None,
+    }
+    Plan::doc(out).map(Plan::lenient)
+}
+
+/// Where a place of [`super::At`] that this file plans is on screen now
+pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
+    let state = app.session.active()?;
+    let point = |at: Pos2| Rect::from_center_size(at, Vec2::ZERO);
+    let slide_point = |x: f64, y: f64| on_screen(app, x, y, 0.0, 0.0).map(|rect| point(rect.center())).or_else(|| on_point(app, x, y));
+    match at {
+        At::SlidePoint(x, y) => slide_point(*x, *y),
+        At::Handle(id, k) => handle(app, *id, *k).map(point),
+        At::Knob(id) => knob(app, *id, None).map(point),
+        At::KnobAt(id, deg) => knob(app, *id, Some(*deg)).map(point),
+        At::Vertex(id, index) => {
+            let shape = state.shape(*id)?;
+            let vertices = deckcraft_engine::cmd::points::slide_vertices(&state.doc, &state.selection, shape);
+            let v = vertices.first()?.get(*index)?;
+            slide_point(v.x, v.y)
+        }
+        At::Segment(id, index) => {
+            let shape = state.shape(*id)?;
+            let vertices = deckcraft_engine::cmd::points::slide_vertices(&state.doc, &state.selection, shape);
+            let path = vertices.first()?;
+            let (a, b) = (path.get(index.checked_sub(1)?)?, path.get(*index)?);
+            if deckcraft_engine::cmd::points::segment_kind_of(shape, 0, *index) != Some("straight") {
+                return None;
+            }
+            slide_point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+        }
+        At::Guide(index) | At::GuideAt(index, _) => {
+            let size = state.doc.slide_size;
+            let guide = state.doc.guides.get(*index).copied().or_else(|| {
+                // A guide just added sits in the middle until it is drawn
+                matches!(at, At::Guide(_)).then_some(deckcraft_model::DrawGuide { vertical: true, pos: size.width / 2.0 })
+            })?;
+            let pos = match at {
+                At::GuideAt(_, pos) => *pos,
+                _ => guide.pos,
+            };
+            // Taken near the slide's edge, where shapes are least
+            if guide.vertical { slide_point(pos, size.height * 0.04) } else { slide_point(size.width * 0.04, pos) }
+        }
+        At::ThumbHalf(index, lower) => {
+            let rect = thumb(app, ctx, Some(*index))?;
+            let dy = rect.height() * 0.3;
+            Some(point(rect.center() + Vec2::new(0.0, if *lower { dy } else { -dy })))
+        }
+        At::Placeholder(title) => {
+            let slide = state.doc.slides.get(state.selection.slide)?;
+            let found = slide.shapes.iter().find(|shape| {
+                shape.ph.as_ref().is_some_and(|ph| {
+                    let is_title = matches!(ph.kind, deckcraft_model::PhType::Title | deckcraft_model::PhType::CtrTitle);
+                    let is_body = matches!(ph.kind, deckcraft_model::PhType::Body | deckcraft_model::PhType::Obj | deckcraft_model::PhType::SubTitle);
+                    if *title { is_title } else { is_body }
+                })
+            })?;
+            shape(app, found.id).map(|rect| point(rect.center()))
+        }
+        At::Noted(name) => craft::automation::pointer::noted(ctx, *name).map(|rect| point(rect.center())),
+        At::MovedTo(id, x, y) => {
+            let now = xfrm(app, *id)?;
+            slide_point(x + now.w / 2.0, y + now.h / 2.0)
+        }
+        At::Sel(spot) => {
+            let id = *state.selection.shapes.first()?;
+            let now = xfrm(app, id)?;
+            match spot {
+                Spot::Centre => shape(app, id).map(|rect| point(rect.center())),
+                Spot::Handle(k) => handle(app, id, *k).map(point),
+                Spot::MovedTo(x, y) => slide_point(x + now.w / 2.0, y + now.h / 2.0),
+                Spot::Wide(w) => slide_point(now.x + w, now.y + now.h),
+                Spot::Sized(w, h) => slide_point(now.x + w, now.y + h),
+            }
+        }
+        At::InPane(name, nth) => in_pane(ctx, name, *nth),
+        At::Nth(name, nth) => nth_named(ctx, name, *nth, None),
+        At::DialogField => dialog_field(ctx),
+        At::TextAt(para, at) => {
+            let text = state.selection.text.clone()?;
+            super::super::caret(app, text.shape, text.cell, Some((*para, *at))).map(|at| point(at + Vec2::new(2.0, 0.0)))
+        }
+        _ => None,
+    }
+}
+
+/// A slide point that is off the slide (a guide dragged off it): on the canvas, past the slide's edge
+fn on_point(app: &SlideApp, x: f64, y: f64) -> Option<Rect> {
+    let slide = app.slide_rect()?;
+    let scale = app.canvas_scale();
+    let at = slide.left_top() + Vec2::new(x as f32 * scale, y as f32 * scale);
+    Some(Rect::from_center_size(at, Vec2::ZERO))
+}
+
+/// A resize handle of an upright shape: 0 top left, then clockwise
+fn handle(app: &SlideApp, id: ShapeId, k: u8) -> Option<Pos2> {
+    let rect = shape(app, id)?;
+    let (l, c, r) = (rect.left(), rect.center().x, rect.right());
+    let (t, m, b) = (rect.top(), rect.center().y, rect.bottom());
+    Some(match k {
+        0 => Pos2::new(l, t),
+        1 => Pos2::new(c, t),
+        2 => Pos2::new(r, t),
+        3 => Pos2::new(r, m),
+        4 => Pos2::new(r, b),
+        5 => Pos2::new(c, b),
+        6 => Pos2::new(l, b),
+        _ => Pos2::new(l, m),
+    })
+}
+
+/// The rotation knob above the shape's top side, at its turn now or turned to `deg`
+fn knob(app: &SlideApp, id: ShapeId, deg: Option<f64>) -> Option<Pos2> {
+    let rect = shape(app, id)?;
+    let x = xfrm(app, id)?;
+    let reach = rect.height() / 2.0 + 24.0;
+    let turn = deg.unwrap_or(x.rot).to_radians() as f32;
+    Some(rect.center() + Vec2::new(turn.sin() * reach, -turn.cos() * reach))
+}
+
+fn accessible(ctx: &Context) -> Vec<(String, Rect)> {
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+    let Some(tree) = host.access_tree_view(ViewportId::ROOT) else { return Vec::new() };
+    let screen = ctx.content_rect();
+    tree.keys()
+        .into_iter()
+        .filter_map(|key| Some((tree.name_of(key)?.to_owned(), tree.bounds_of(key)?)))
+        .filter(|(_, rect)| rect.is_finite() && rect.is_positive() && screen.contains(rect.center()))
+        .collect()
+}
+
+/// The `nth` control named `name`, top to bottom, inside `within` when given
+fn nth_named(ctx: &Context, name: &str, nth: usize, within: Option<Rect>) -> Option<Rect> {
+    let want = squash(name);
+    let mut found: Vec<Rect> = accessible(ctx)
+        .into_iter()
+        .filter(|(named, rect)| squash(named) == want && within.is_none_or(|within| within.contains(rect.center())))
+        .map(|(_, rect)| rect)
+        .collect();
+    found.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+    found.dedup_by(|a, b| a.center().distance(b.center()) < 1.0);
+    found.get(nth).copied()
+}
+
+/// The `nth` control named `name` in the pane that shows
+fn in_pane(ctx: &Context, name: &str, nth: usize) -> Option<Rect> {
+    // The pane's title bar, with its Close, sits just above what it notes
+    let pane = craft::automation::pointer::noted(ctx, "pane")?.expand(40.0);
+    nth_named(ctx, name, nth, Some(pane))
+}
+
+/// The text box of the dialog that shows: the text field nearest the window's middle
+fn dialog_field(ctx: &Context) -> Option<Rect> {
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+    let tree = host.access_tree_view(ViewportId::ROOT)?;
+    let middle = ctx.content_rect().center();
+    tree.keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(craft::ui::contract::Role::TEXT_INPUT))
+        .filter_map(|key| tree.bounds_of(key))
+        .filter(|rect| rect.is_finite() && rect.is_positive())
+        .min_by(|a, b| a.center().distance(middle).total_cmp(&b.center().distance(middle)))
+}

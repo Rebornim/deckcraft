@@ -16,7 +16,7 @@ use craft::keymap::{Key, Mods};
 use craft::ui::runtime::windows::{Released, WindowHost};
 use deckcraft_engine::{DocState, UiRequest};
 use deckcraft_model::ShapeId;
-use egui::{Context, Pos2, Rect, ViewportId};
+use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use serde_json::{Value, json};
 
 use super::{AT_CELL, Find, cell_centre, find, label, landed, named, new_box, plan_route, preset, selected, shape, tab_named, table_at, thumb};
@@ -49,7 +49,11 @@ enum Kind {
     Edit,
     /// Esc
     Leave,
+    /// A way of [`more`]: menus, panes, dialogs, keys, drags and context menus
+    More,
 }
+
+mod more;
 
 /// The commands done through the window, and how; every other command runs as it is. Sorted by command.
 const ROUTES: &[(&str, Kind)] = &[
@@ -142,6 +146,43 @@ enum At {
     Caret,
     /// Where the pointer already is
     Here,
+    /// A point on the slide, in slide points
+    SlidePoint(f64, f64),
+    /// A shape's resize handle: 0 top left, then clockwise (1 top, 2 top right, 3 right, 4 bottom right, 5 bottom,
+    /// 6 bottom left, 7 left)
+    Handle(ShapeId, u8),
+    /// A shape's rotation knob above its top side
+    Knob(ShapeId),
+    /// A vertex of a freeform in Edit Points
+    Vertex(ShapeId, usize),
+    /// A drawing guide
+    Guide(usize),
+    /// The current slide's title placeholder (true) or its body placeholder
+    Placeholder(bool),
+    /// A place the window notes as it draws it (the notes box, the pane)
+    Noted(&'static str),
+    /// A shape's box moved by a drag: its centre once it is at `[x, y]` (slide points, top left)
+    MovedTo(ShapeId, f64, f64),
+    /// Where the rotation knob is once the shape is turned to these degrees
+    KnobAt(ShapeId, f64),
+    /// The middle of a freeform's straight segment that ends at this vertex
+    Segment(ShapeId, usize),
+    /// Where a drawing guide is once it is at this place (slide points)
+    GuideAt(usize, f64),
+    /// The upper (false) or lower half of a slide's thumbnail
+    ThumbHalf(usize, bool),
+    /// A place on the selected shape
+    Sel(more::Spot),
+    /// The nth control of this name in the pane that shows, top to bottom
+    InPane(String, usize),
+    /// The nth control of this name, top to bottom
+    Nth(String, usize),
+    /// The text box of the dialog that shows
+    DialogField,
+    /// A check box by its name
+    Check(String),
+    /// The edited text's place `[paragraph, character]`
+    TextAt(usize, usize),
 }
 
 /// What a step does there
@@ -153,6 +194,12 @@ enum Do {
     Type(String),
     /// A key, with the keys it shows beside the pointer
     Key(Key, Mods, &'static str),
+    /// A right click, for the place's own menu
+    Context,
+    /// Three clicks
+    Triple,
+    /// Pressed here, dragged to the other place, let go
+    DragTo(Box<At>),
 }
 
 #[derive(Clone, Debug)]
@@ -160,13 +207,15 @@ struct Step {
     at: At,
     act: Do,
     done: bool,
-    /// Where it was last found on screen
+    /// Where it was last found on screen, kept once it is done
     rect: Option<Rect>,
+    /// Where a drag ends, kept once it is done
+    to: Option<Rect>,
 }
 
 impl Step {
     fn new(at: At, act: Do) -> Self {
-        Self { at, act, done: false, rect: None }
+        Self { at, act, done: false, rect: None, to: None }
     }
 
     fn click(at: At) -> Self {
@@ -175,6 +224,14 @@ impl Step {
 
     fn key(key: Key, mods: Mods, shown: &'static str) -> Self {
         Self::new(At::Here, Do::Key(key, mods, shown))
+    }
+
+    fn drag(from: At, to: At) -> Self {
+        Self::new(from, Do::DragTo(Box::new(to)))
+    }
+
+    fn context(at: At) -> Self {
+        Self::new(at, Do::Context)
     }
 }
 
@@ -201,6 +258,21 @@ pub(crate) struct Live {
     selects: bool,
     /// Why it runs as it is, when it has no way through the window
     noroute: Option<String>,
+    /// What the window's result is checked by
+    check: more::Check,
+    /// A command that names a slide may leave the window on it: a person goes to the slide to work on it
+    lenient: bool,
+    /// Once the window did its part, the command runs as it is too (a slide show's keys move the show, the command
+    /// the document's slide)
+    after: bool,
+    /// Frames the pointer rests on a menu item, lit, before it clicks it
+    dwell: u8,
+    /// The step the pointer rests on
+    resting: Option<usize>,
+    /// Frames an item has been looked for in its list
+    searching: u16,
+    /// The window's state before a command that changes only the window, put back when its way goes wrong
+    ui_before: Option<crate::UiState>,
     /// How much of a step's text is typed
     typed: usize,
     pressed: bool,
@@ -287,6 +359,13 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         tab: None,
         selects: false,
         noroute: None,
+        check: more::Check::Doc,
+        lenient: false,
+        after: false,
+        dwell: 0,
+        resting: None,
+        searching: 0,
+        ui_before: None,
         typed: 0,
         pressed: false,
         quiet: 0,
@@ -296,12 +375,19 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         finished_at: None,
         failed: None,
     };
-    let kind = ROUTES.binary_search_by(|(name, _)| name.cmp(&live.command.as_str())).ok().map(|at| ROUTES[at].1);
-    live.selects = kind == Some(Kind::Select);
-    let Some(kind) = kind else {
-        live.noroute = Some("no way through the window yet".to_owned());
-        return live;
+    let kind = if more::first(&live.command, &live.params) {
+        Kind::More
+    } else {
+        ROUTES.binary_search_by(|(name, _)| name.cmp(&live.command.as_str())).ok().map_or(Kind::More, |at| ROUTES[at].1)
     };
+    live.selects = kind == Kind::Select;
+    if kind == Kind::More {
+        more::start(app, ctx, &mut live);
+        if live.steps.is_empty() && live.noroute.is_none() {
+            live.noroute = Some("no way through the window for these values".to_owned());
+        }
+        return live;
+    }
     if kind == Kind::Tab {
         let tab = live.params.get("tab").and_then(Value::as_str).and_then(tab_named);
         live.tab = tab.map(|(id, _)| id);
@@ -425,13 +511,13 @@ fn steps(app: &SlideApp, ctx: &Context, kind: Kind, command: &str, params: &Valu
             thumb(app, ctx, Some(index))?;
             Some(vec![Step::click(At::Thumb(index))])
         }
-        Kind::Select => only(params, &[]).then(|| selecting(app, command, params)).filter(|steps| !steps.is_empty()),
+        Kind::Select => only(params, &[]).then(|| selecting_now(app, command, params, true)).filter(|steps| !steps.is_empty()),
         Kind::Edit => editing_text(app, params),
         Kind::Leave => {
             let editing = app.session.active().is_some_and(|state| state.selection.text.is_some());
             (editing && only(params, &[])).then(|| vec![Step::key(Key::Escape, Mods::default(), "Esc")])
         }
-        Kind::Tab => None,
+        Kind::Tab | Kind::More => None,
     }
 }
 
@@ -461,6 +547,11 @@ fn only(params: &Value, keys: &[&str]) -> bool {
 
 /// The shapes a command names clicked first when the selection is not them: the first, then the others with Shift
 fn selecting(app: &SlideApp, command: &str, params: &Value) -> Vec<Step> {
+    selecting_now(app, command, params, false)
+}
+
+/// The shapes a command names clicked first (`always`: even when they are the selection already), on their slide
+fn selecting_now(app: &SlideApp, command: &str, params: &Value, always: bool) -> Vec<Step> {
     if AT_CELL.contains(&command) {
         let (id, row, col) = table_at(app, params);
         let editing = app.session.active().and_then(|state| state.selection.text.as_ref().and_then(|text| text.cell.map(|cell| (text.shape, cell))));
@@ -470,11 +561,17 @@ fn selecting(app: &SlideApp, command: &str, params: &Value) -> Vec<Step> {
     let mut now = selected(app);
     ids.sort_by_key(|id| id.0);
     now.sort_by_key(|id| id.0);
-    if ids.is_empty() || ids == now {
+    if ids.is_empty() || (ids == now && !always) {
         return Vec::new();
     }
     let shift = Mods { shift: true, ..Mods::default() };
-    ids.iter().enumerate().map(|(i, id)| Step::new(At::Shape(*id), Do::Click(if i == 0 { Mods::default() } else { shift }))).collect()
+    let mut out: Vec<Step> = more::slide_of(app, ids[0])
+        .filter(|slide| app.session.active().is_some_and(|state| state.selection.slide != *slide))
+        .map(|slide| Step::click(At::Thumb(slide)))
+        .into_iter()
+        .collect();
+    out.extend(ids.iter().enumerate().map(|(i, id)| Step::new(At::Shape(*id), Do::Click(if i == 0 { Mods::default() } else { shift }))));
+    out
 }
 
 /// The Home tab, unless the tab that shows now holds the control too
@@ -674,6 +771,24 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         At::NewBox => new_box(app, params),
         At::Caret => caret_now(app).map(point),
         At::Here => None,
+        At::SlidePoint(..)
+        | At::Handle(..)
+        | At::Knob(_)
+        | At::Vertex(..)
+        | At::Guide(_)
+        | At::Placeholder(_)
+        | At::Noted(_)
+        | At::MovedTo(..)
+        | At::KnobAt(..)
+        | At::Segment(..)
+        | At::GuideAt(..)
+        | At::ThumbHalf(..)
+        | At::Sel(_)
+        | At::InPane(..)
+        | At::Nth(..)
+        | At::DialogField
+        | At::TextAt(..) => more::place(app, ctx, at),
+        At::Check(name) => field(ctx, name, Find::First, craft::ui::contract::Role::CHECK_BOX),
     }
 }
 
@@ -694,6 +809,10 @@ fn field(ctx: &Context, name: &str, how: Find, role: craft::ui::contract::Role) 
     if how == Find::Lowest {
         found.sort_by(|a, b| b.top().total_cmp(&a.top()));
     }
+    // A number box is a spin button, not a text box
+    if found.is_empty() && role == craft::ui::contract::Role::TEXT_INPUT {
+        return field(ctx, name, how, craft::ui::contract::Role::SPIN_BUTTON);
+    }
     found.first().copied().or_else(|| find(ctx, name, how))
 }
 
@@ -709,11 +828,17 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
     let mut before = None;
     let mut out = Vec::new();
     for step in &live.steps {
-        let found = place(app, ctx, &step.at, before.or(step.rect), &live.params);
-        let named = matches!(step.at, At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..) | At::Choice(_));
+        // A step done stays where it was done: what its click closed or moved is not followed
+        let found = if step.done || live.pressed { step.rect } else { place(app, ctx, &step.at, before.or(step.rect), &live.params) };
+        let named =
+            matches!(step.at, At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..) | At::Choice(_) | At::Check(_) | At::InPane(..) | At::Nth(..));
         let stop = match (&step.act, found) {
             (_, None) if matches!(step.at, At::Here) => None,
             (Do::Drag, Some(rect)) => Some(Stop::Box(rect.left_top(), rect.right_bottom())),
+            (Do::DragTo(to), Some(rect)) => {
+                let end = if step.done || live.pressed { step.to } else { place(app, ctx, to, Some(rect), &live.params) };
+                Some(end.map_or_else(|| Stop::Missing(name_of(to)), |end| Stop::Drag(vec![rect.center(), end.center()])))
+            }
             (Do::Type(_), Some(rect)) => Some(Stop::Hop(rect.center())),
             (_, Some(rect)) if named => Some(Stop::Press(rect)),
             (_, Some(rect)) => Some(Stop::Click(rect.center())),
@@ -729,7 +854,9 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
 fn name_of(at: &At) -> String {
     match at {
         At::Tab(name) => (*name).to_owned(),
-        At::Named(name, _) | At::Item(name) | At::Field(name, _) | At::Choice(name) => name.clone(),
+        At::Named(name, _) | At::Item(name) | At::Field(name, _) | At::Choice(name) | At::Check(name) | At::InPane(name, _) | At::Nth(name, _) => {
+            name.clone()
+        }
         other => format!("{other:?}"),
     }
 }
@@ -740,6 +867,8 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     let step = live.steps.iter().find(|step| !step.done)?;
     match &step.act {
         Do::Key(_, _, shown) => Some(Keys::brief(*shown)),
+        Do::Click(mods) if mods.shift => Some(Keys::brief("Shift")),
+        Do::Click(mods) if mods.cmd || mods.ctrl => Some(Keys::brief("Ctrl")),
         _ => None,
     }
 }
@@ -747,14 +876,27 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
 /// Frames the window gets after a click or a key before the next step
 const QUIET: u8 = 3;
 
+/// Frames the pointer rests on a menu item before it clicks it (half a second), and on a drag's start once pressed
+const DWELL: u8 = 15;
+const PRESS: u8 = 6;
+
 /// Does the next step when the pointer is on it; true when it gave the window input
 fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // Where each step is now, so an item is found below the opener the pointer clicked
     let mut before = None;
+    // A drag under way keeps its two ends: what it drags moves under it
+    let pressed = live.pressed;
     for step in &mut live.steps {
-        let found = place(app, ctx, &step.at, before.or(step.rect), &live.params);
-        if found.is_some() {
-            step.rect = found;
+        if !step.done && !pressed {
+            let found = place(app, ctx, &step.at, before.or(step.rect), &live.params);
+            if found.is_some() {
+                step.rect = found;
+            }
+            if let Do::DragTo(to) = &step.act
+                && let Some(end) = place(app, ctx, to, step.rect, &live.params)
+            {
+                step.to = Some(end);
+            }
         }
         before = step.rect.or(before);
     }
@@ -766,6 +908,35 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     }
     let host = WindowHost::of(ctx);
     let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
+    // An item a long list does not show yet: the list is scrolled to it, below what the step before opened
+    if matches!(live.steps[i].at, At::Item(_)) && rect.is_none() && i > 0 && live.steps[i - 1].done {
+        live.searching += 1;
+        if live.searching.is_multiple_of(8)
+            && live.searching <= 8 * 30
+            && let Some(opener) = live.steps[i - 1].rect
+        {
+            let at = Pos2::new(opener.center().x, opener.bottom() + 160.0);
+            host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -80.0), egui::MouseWheelUnit::Point, Mods::default());
+        }
+        return false;
+    }
+    live.searching = 0;
+    // A menu's item: the pointer rests on it, lit, before it clicks it
+    let rests = matches!(live.steps[i].at, At::Item(_)) && matches!(act, Do::Click(_));
+    if rests && let Some(at) = rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
+        if live.resting != Some(i) {
+            host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
+            live.resting = Some(i);
+            live.dwell = DWELL;
+            pointer::pause(ctx);
+            return true;
+        }
+        if live.dwell > 0 {
+            live.dwell -= 1;
+            pointer::pause(ctx);
+            return false;
+        }
+    }
     let given = match act {
         Do::Click(mods) => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
@@ -773,13 +944,29 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             live.hold = true;
             live.quiet = QUIET;
         }),
+        Do::Context => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
+            host.inject_click(ViewportId::ROOT, at, PointerButton::Secondary, 1, Mods::default(), false);
+            live.steps[i].done = true;
+            live.hold = true;
+            live.quiet = QUIET;
+        }),
+        Do::Triple => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
+            host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 3, Mods::default(), false);
+            live.steps[i].done = true;
+            live.hold = true;
+            live.quiet = QUIET;
+        }),
+        Do::DragTo(_) => match (rect, live.steps[i].to) {
+            (Some(from), Some(to)) => drag(&host, ctx, live, i, from.center(), to.center(), false),
+            _ => None,
+        },
         Do::Double => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 2, Mods::default(), false);
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
         }),
-        Do::Drag => rect.and_then(|rect| drag(&host, ctx, live, i, rect, false)),
+        Do::Drag => rect.and_then(|rect| drag(&host, ctx, live, i, rect.left_top(), rect.right_bottom(), false)),
         // Typing at the caret starts once the pointer is on it; typing in a field it clicked, at once
         Do::Type(text) => (live.typed > 0 || rect.is_none_or(|rect| landed(ctx, rect.center()))).then(|| {
             type_next(&host, live, i, &text);
@@ -798,8 +985,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
 
 /// The drag of a new thing's box: pressed where the pointer lands on its corner, moved with the pointer, let go at the
 /// other corner (or where the pointer is, once its show is over)
-fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, rect: Rect, ending: bool) -> Option<()> {
-    let (from, to) = (rect.left_top(), rect.right_bottom());
+fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2, to: Pos2, ending: bool) -> Option<()> {
     let at = now_at(ctx).0;
     if !live.pressed {
         // The pointer may be a hair past the corner by the frame it gets there
@@ -808,8 +994,16 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, rect: Rect,
             host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::default(), true);
             live.pressed = true;
             live.moved_to = Some(from);
+            // The press shows where the drag starts before it moves
+            live.dwell = PRESS;
+            pointer::pause(ctx);
         })?;
         return Some(());
+    }
+    if live.dwell > 0 && !ending {
+        live.dwell -= 1;
+        pointer::pause(ctx);
+        return None;
     }
     // A move only when the pointer moved: input queued every frame would keep the window from ever being idle, and
     // the pointer steps only then
@@ -824,6 +1018,8 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, rect: Rect,
         host.inject_click(ViewportId::ROOT, to, PointerButton::Primary, 0, Mods::default(), false);
         live.pressed = false;
         live.steps[i].done = true;
+        live.hold = true;
+        live.quiet = QUIET;
         return Some(());
     }
     moved.then_some(())
@@ -845,6 +1041,7 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
 fn type_next(host: &WindowHost, live: &mut Live, i: usize, text: &str) {
     match text.chars().nth(live.typed) {
         Some('\n') => host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false),
+        Some('\t') => host.inject_key(ViewportId::ROOT, Key::Tab, Mods::default(), false),
         Some(c) => host.inject_text(ViewportId::ROOT, &c.to_string()),
         None => {}
     }
@@ -859,6 +1056,9 @@ fn type_next(host: &WindowHost, live: &mut Live, i: usize, text: &str) {
 /// document is checked ([`finish`]); any other request comes back to be run as it is.
 pub(crate) fn claim(app: &mut SlideApp, request: ControlRequest) -> Option<ControlRequest> {
     let Some((command, params)) = agent_command(&request) else { return Some(request) };
+    if command.ends_with(".inspect") {
+        return Some(request);
+    }
     let ours = app.agent_live.as_ref().is_some_and(|live| live.request.is_none() && live.command == command && live.params == params);
     if !ours {
         let outcome = if matches!(command.as_str(), "show.next" | "show.previous") { "INPUT" } else { "NOROUTE" };
@@ -937,8 +1137,21 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
         }
         Do::Drag if live.pressed => {
             let rect = live.steps[i].rect.unwrap_or(Rect::NOTHING);
-            let _ = drag(host, ctx, live, i, rect, true);
+            let _ = drag(host, ctx, live, i, rect.left_top(), rect.right_bottom(), true);
         }
+        Do::DragTo(_) if live.pressed => {
+            let (from, to) = (live.steps[i].rect.unwrap_or(Rect::NOTHING), live.steps[i].to.unwrap_or(Rect::NOTHING));
+            let _ = drag(host, ctx, live, i, from.center(), to.center(), true);
+        }
+        Do::Context | Do::Triple => match live.steps[i].rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
+            Some(at) => {
+                let (button, count) =
+                    if matches!(live.steps[i].act, Do::Context) { (PointerButton::Secondary, 1) } else { (PointerButton::Primary, 3) };
+                host.inject_click(ViewportId::ROOT, at, button, count, Mods::default(), false);
+                live.steps[i].done = true;
+            }
+            None => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
+        },
         Do::Click(mods) => match live.steps[i].rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
             Some(at) => {
                 host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
@@ -946,7 +1159,7 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
             }
             None => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
         },
-        Do::Drag => live.failed = Some("the box was never dragged".to_owned()),
+        Do::Drag | Do::DragTo(_) => live.failed = Some("the drag was never made".to_owned()),
         Do::Double => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
     }
     if live.failed.is_some() {
@@ -960,8 +1173,11 @@ fn comes_to(app: &SlideApp, live: &Live) -> bool {
     if let Some(tab) = live.tab {
         return app.ui.tab == tab;
     }
+    if !matches!(live.check, more::Check::Doc) {
+        return more::done(app, &live.check);
+    }
     let (Some(expected), Some(state)) = (&live.expected, app.session.active()) else { return false };
-    if state.selection.slide != expected.slide {
+    if state.selection.slide != expected.slide && !live.lenient {
         return false;
     }
     if live.selects && sorted(&state.selection.shapes) != expected.shapes {
@@ -988,8 +1204,11 @@ fn near(a: &Value, b: &Value) -> bool {
 
 /// Where the window's document first differs from the command's, for the log
 fn difference(app: &SlideApp, live: &Live) -> String {
+    if !matches!(live.check, more::Check::Doc) {
+        return format!("{:?} not reached", live.check);
+    }
     let (Some(expected), Some(state)) = (&live.expected, app.session.active()) else { return "no document".to_owned() };
-    if state.selection.slide != expected.slide {
+    if state.selection.slide != expected.slide && !live.lenient {
         return format!("slide {} for {}", state.selection.slide, expected.slide);
     }
     match (serde_json::to_value(&*state.doc), serde_json::to_value(&*expected.doc)) {
@@ -1026,8 +1245,11 @@ fn first_difference(a: &Value, b: &Value, path: String) -> String {
 /// The window did it: the command's own values replace a drag's hair-off ones, and the agent gets the command's answer
 fn routed(app: &mut SlideApp, live: &Live) -> Reply {
     note(app, &live.command, "ROUTED", "done through the window");
-    if live.tab.is_some() {
+    if live.tab.is_some() || live.after {
         return Reply::from_result(app.run(&live.command, live.params.clone()));
+    }
+    if !matches!(live.check, more::Check::Doc) {
+        return Reply::from_result(Ok(json!({})));
     }
     let Some(expected) = &live.expected else { return Reply::from_result(Ok(Value::Null)) };
     if let Some(state) = app.session.active_mut()
@@ -1051,6 +1273,9 @@ fn fall_back(app: &mut SlideApp, ctx: &Context, live: &Live) -> Reply {
     }
     if let (Some(expected), Some(state)) = (&live.expected, app.session.active_mut()) {
         *state = expected.before.clone();
+    }
+    if let Some(ui) = &live.ui_before {
+        app.ui = ui.clone();
     }
     let roots = app.control_roots.clone();
     let (command, params) = (live.command.clone(), live.params.clone());

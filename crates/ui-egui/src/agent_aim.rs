@@ -53,10 +53,15 @@ const DIRECT: &[&str] = &[
 /// Tells the agent pointer where the command it shows works now: the steps of its way through the window. A command
 /// with none leaves the pointer where it is.
 pub(crate) fn point(app: &SlideApp, ctx: &Context) {
-    aim(ctx, |_, _, ran| {
+    aim(ctx, |command, _, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
         let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), ..Work::default() };
         if ran {
+            // A command with no way through the window: the pointer, which clicked nothing, looks at what it changed
+            let unrouted = app.agent_outcomes.last().is_some_and(|last| last.outcome == "NOROUTE" && last.command == command);
+            if unrouted && app.show.is_none() {
+                work.changed = looked_at(app, ctx, command).into_iter().collect();
+            }
             return Some(work);
         }
         work.stops = live::stops(app, ctx);
@@ -66,6 +71,25 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
         work.keys = live::keys(app);
         Some(work)
     });
+}
+
+/// What a command with no way through the window changed, for the pointer to look at: the pane it works in, the
+/// slide's thumbnail for slide work, the selected shapes, else the slide
+fn looked_at(app: &SlideApp, ctx: &Context, command: &str) -> Option<Rect> {
+    let state = app.session.active()?;
+    let group = command.split('.').next().unwrap_or(command);
+    let in_pane = matches!(group, "view" | "review" | "comment" | "animation" | "selection") || command == "design.applyIdea";
+    if in_pane && let Some(pane) = noted(ctx, "pane") {
+        return Some(pane);
+    }
+    if matches!(group, "slide" | "section" | "file" | "show") {
+        return thumb(app, ctx, None).or_else(|| app.slide_rect());
+    }
+    let shapes: Vec<Rect> = state.selection.shapes.iter().filter_map(|id| shape(app, *id)).collect();
+    match shapes.split_first() {
+        Some((first, rest)) => Some(rest.iter().fold(*first, |all, rect| all.union(*rect))),
+        None => app.slide_rect(),
+    }
 }
 
 /// A command's way through the ribbon: the ribbon tab (the one that comes with the selection once the shape it works

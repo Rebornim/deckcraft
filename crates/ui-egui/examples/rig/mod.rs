@@ -40,9 +40,34 @@ pub fn start(dir: &Path, method: &'static str, key: &'static str, calls: Vec<(&'
     let call = move |client: &mut automation::client::ControlClient, command: &str, params: Value| {
         if command == "batch" { client.call("command.batch", params) } else { client.call(method, json!({key: command, "params": params})) }
     };
+    // `command=NAME` keeps the answer's `id` as `$NAME` for the calls after it; `$title` and `$body` are the current
+    // slide's placeholders, read with `slide.inspect` as an agent does
+    let mut kept = std::collections::HashMap::<String, Value>::new();
+    let mut call = move |client: &mut automation::client::ControlClient, command: &str, params: Value| {
+        let (command, keep) = command.split_once('=').map_or((command, None), |(command, keep)| (command, Some(keep)));
+        if params.to_string().contains("\"$title\"") || params.to_string().contains("\"$body\"") {
+            if let Ok(slide) = call(client, "slide.inspect", json!({})) {
+                for shape in slide["shapes"].as_array().into_iter().flatten() {
+                    let name = match shape["placeholder"].as_str() {
+                        Some("title" | "ctrTitle") => "title",
+                        Some(_) => "body",
+                        None => continue,
+                    };
+                    kept.entry(format!("${name}")).or_insert_with(|| shape["id"].clone());
+                }
+            }
+        }
+        let reply = call(client, command, filled(params, &kept));
+        if let (Some(keep), Ok(reply)) = (keep, &reply) {
+            kept.insert(format!("${keep}"), reply["id"].clone());
+        }
+        kept.retain(|name, _| name != "$title" && name != "$body");
+        reply
+    };
     if at_once {
         for (i, (command, params)) in calls.into_iter().enumerate() {
             let (tx, dir) = (tx.clone(), dir.clone());
+            let mut call = call.clone();
             std::thread::spawn(move || {
                 let reply = call(&mut client(&dir), command, params);
                 let _ = tx.send((i, command.to_owned(), reply));
@@ -56,7 +81,8 @@ pub fn start(dir: &Path, method: &'static str, key: &'static str, calls: Vec<(&'
                     return;
                 }
                 let reply = call(&mut client, command, params);
-                if tx.send((i, command.to_owned(), reply)).is_err() {
+                let shown = command.split('=').next().unwrap_or(command);
+                if tx.send((i, shown.to_owned(), reply)).is_err() {
                     return;
                 }
             }
@@ -92,5 +118,15 @@ impl Session {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+}
+
+/// `params` with each `$NAME` string replaced by what was kept under that name
+fn filled(params: Value, kept: &std::collections::HashMap<String, Value>) -> Value {
+    match params {
+        Value::String(text) if text.starts_with('$') => kept.get(&text).cloned().unwrap_or(Value::String(text)),
+        Value::Array(items) => Value::Array(items.into_iter().map(|item| filled(item, kept)).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, value)| (key, filled(value, kept))).collect()),
+        other => other,
     }
 }
