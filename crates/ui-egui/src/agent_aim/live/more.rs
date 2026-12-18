@@ -32,6 +32,8 @@ pub(super) enum Check {
     Ink(bool),
     /// More documents are open than this many, and the File view is closed
     Opened(usize),
+    /// The grid's spacing and snapping, where given
+    Grid(Option<f64>, Option<bool>),
 }
 
 /// Where a step works on the selected shape
@@ -145,6 +147,10 @@ pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
         Check::ShowAt(slide) => app.show.as_ref().is_some_and(|show| show.state.slide == *slide),
         Check::Ink(ink) => matches!(app.session.tool.kind, deckcraft_engine::ToolKind::Ink { .. }) == *ink,
         Check::Opened(before) => app.session.documents().len() > *before && !app.backstage_open(),
+        Check::Grid(spacing, snap) => {
+            let prefs = &app.session.prefs;
+            spacing.is_none_or(|spacing| (prefs.grid_spacing - spacing).abs() < 0.01) && snap.is_none_or(|snap| prefs.snap_to_grid == snap)
+        }
     }
 }
 
@@ -683,6 +689,20 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             typed_field(&mut out, At::Field("Zoom level".to_owned(), Find::Lowest), &format!("{}%", number(percent)), true);
             Plan::ui(out, Check::Zoom(Some((percent as f32 / 100.0).clamp(0.1, 4.0))))
         }
+        "view.gridOptions" if only(p, &["spacing", "snap"]) => {
+            let spacing = p.get("spacing").and_then(Value::as_f64);
+            let snap = p.get("snap").and_then(Value::as_bool);
+            let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
+            out.push(click("Grid Options"));
+            if snap.is_some_and(|snap| snap != app.session.prefs.snap_to_grid) {
+                out.push(Step::click(At::Check("Snap objects to grid".to_owned())));
+            }
+            if let Some(spacing) = spacing {
+                number_field(&mut out, "Spacing (pt):", &number(spacing));
+            }
+            out.push(click("OK"));
+            Plan::ui(out, Check::Grid(spacing, snap))
+        }
         "view.fit" if app.ui.zoom.is_some() => Plan::ui(vec![lowest("Fit slide to current window")], Check::Zoom(None)),
         "view.pane" => {
             let pane = p.get("pane").and_then(Value::as_str);
@@ -804,6 +824,13 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "format.highlight" if only(p, &["color"]) => {
             out.extend(home);
             colour_menu(&mut out, p, "Text Highlight Color options", "No Color")?;
+        }
+        "format.textTransparency" if only(p, &["value"]) => {
+            let value = p.get("value")?.as_f64()?;
+            out.extend(tab(app, "Shape Format"));
+            out.push(click("Text Fill"));
+            number_field(&mut out, "Transparency", &format!("{}%", number(value * 100.0)));
+            out.push(key(Key::Escape, "Esc"));
         }
         "format.textOutline" if only(p, &["color"]) => {
             out.extend(tab(app, "Shape Format"));
@@ -1033,12 +1060,18 @@ fn line(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
     }
     if let Some(width) = p.get("width").and_then(Value::as_f64) {
         let widths = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0];
-        widths.iter().any(|w| (w - width).abs() < 1e-6).then_some(())?;
-        if !tabbed {
-            out.extend(home_unless(app, format));
+        if widths.iter().any(|w| (w - width).abs() < 1e-6) {
+            if !tabbed {
+                out.extend(home_unless(app, format));
+                tabbed = true;
+            }
+            submenu(out, "Shape Outline options", "Weight", &format!("{width} pt"), false);
+        } else {
+            // A weight the menu does not list: the Format Pane's Line Width box
+            open_pane(app, out, "format")?;
+            number_field(out, "Width", &points(width));
             tabbed = true;
         }
-        submenu(out, "Shape Outline options", "Weight", &format!("{width} pt"), false);
     }
     if let Some(dash) = p.get("dash").and_then(Value::as_str) {
         let rows = [
