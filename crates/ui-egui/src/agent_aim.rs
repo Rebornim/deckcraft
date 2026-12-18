@@ -27,11 +27,17 @@ const DIRECT: &[&str] = &[
     "edit.delete",
     "edit.deselect",
     "edit.select",
+    "shape.addPoint",
+    "shape.connect",
+    "shape.deletePoint",
     "shape.move",
+    "shape.movePoint",
+    "shape.pointType",
     "shape.resize",
     "shape.rotate",
     "shape.setBounds",
     "slide.duplicate",
+    "slide.selectRange",
     "slide.selectSlides",
     "slide.go",
     "slide.move",
@@ -186,6 +192,11 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
                 route.opened = true;
             }
         }
+        // The dialog shows the values the command sets before its OK is clicked
+        if route.dialog && route.opened && !route.filled && crate::dialogs::top_dialog(ctx).is_some() {
+            crate::dialogs::fill_top(ctx, params);
+            route.filled = true;
+        }
         if let Some(item) = &route.item {
             let shown = route.opened || route.opener.is_none();
             let rect = shown.then(|| find(ctx, item, Find::Near(opener))).flatten();
@@ -228,6 +239,7 @@ struct Route {
     picked: bool,
     tabbed: bool,
     opened: bool,
+    filled: bool,
     closed: bool,
     /// The input time it was last seen at, and the show it belongs to
     seen: f64,
@@ -869,7 +881,8 @@ fn boxed(app: &SlideApp, ctx: &Context, many: &Many, whole: Rect, drawn: Option<
 
 /// The name of the control a person clicks for a command, as the window names it; none for work done on the slide
 fn button(app: &SlideApp, command: &str, params: &Value, formatting: bool) -> Option<String> {
-    if DIRECT.contains(&command) || matches!(command, "view.tab" | "view.collapseRibbon") || app.show.is_some() {
+    let leaves_points = command == "shape.editPoints" && params.get("on").and_then(Value::as_bool) == Some(false);
+    if DIRECT.contains(&command) || matches!(command, "view.tab" | "view.collapseRibbon") || leaves_points || app.show.is_some() {
         return None;
     }
     // Position, size and rotation given as values are dragged on the slide; with none the command opens its dialog
@@ -1145,7 +1158,7 @@ fn valued_shape(app: &SlideApp, command: &str, params: &Value) -> Option<String>
         "shape.deletePoint" => format!("Delete point {}", index("index")? + 1),
         "shape.movePoint" => format!("Move point {}", index("index")? + 1),
         "shape.addPoint" => format!("Add point on segment {}", index("segment")? + 1),
-        "shape.editPoints" => (if flag("on") == Some(false) { "Stop editing points" } else { "Edit points" }).to_owned(),
+        "shape.editPoints" => (if flag("on") == Some(false) { "Stop editing points: Esc" } else { "Edit points" }).to_owned(),
         "shape.connect" => "Connect shapes".to_owned(),
         "shape.freeform" => (if flag("smooth") == Some(true) { "Draw a curve" } else { "Draw a freeform" }).to_owned(),
         "shape.effects" if params.get("reflection").is_some() => format!("Reflection: {}", text("reflection")?),
@@ -1586,6 +1599,10 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value, clicked:
     }
     if command == "view.pane" && params.get("pane").is_some_and(Value::is_null) {
         return found(pane_close(ctx), "the pane's Close button");
+    }
+    // Editing points ends with Esc, pressed where the pointer is
+    if command == "shape.editPoints" && params.get("on").and_then(Value::as_bool) == Some(false) {
+        return vec![Stop::Stay];
     }
     // The ribbon collapses and comes back by a double click on the tab that shows
     if command == "view.collapseRibbon" {

@@ -429,3 +429,26 @@ pub(crate) fn close_top(ctx: &Context) {
         }
     });
 }
+
+/// Fills the main window's top hosted dialog with a command's values, by the names its fields share with the
+/// command's parameters: what the agent's command sets shows in the dialog before its OK. Values it cannot take are
+/// left as the dialog has them.
+pub(crate) fn fill_top(ctx: &Context, params: &Value) {
+    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
+        let Some(id) = host.stack().top() else { return };
+        let key = dialog_key(host, id).unwrap_or_default();
+        let mut fields: Vec<(String, Value)> = params
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(field, _)| !matches!(field.as_str(), "id" | "ids"))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        let _ = protocol_fields::opener(&key, &Value::Null, &mut fields);
+        let current = current_fields(host, id);
+        let known: Vec<(String, Value)> = fields.into_iter().filter(|(field, _)| current.get(field).is_some()).collect();
+        if let Ok(fields) = protocol_fields::typed(&key, &current, "click", known) {
+            let _ = host.set_json_fields(ctx, id, &fields);
+        }
+    });
+}
