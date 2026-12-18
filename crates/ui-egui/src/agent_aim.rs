@@ -192,7 +192,9 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
             stops.push(rect.map_or_else(|| Stop::Later(item.clone()), Stop::Press));
         }
         if many.is_none() {
-            stops.extend(target(app, ctx, command, params));
+            // A control the pointer clicked did the work: no click on the shape after it
+            let clicked = route.opener.as_deref().is_some_and(|name| !name.is_empty()) || route.item.is_some() || !route.pick.is_empty();
+            stops.extend(target(app, ctx, command, params, clicked));
         }
         ctx.data_mut(|data| {
             data.insert_temp(Id::unique("deckcraft agent route ran"), route.clone());
@@ -737,6 +739,10 @@ fn tab_for(app: &SlideApp, command: &str, params: &Value, picking: bool) -> Opti
     if let Ok(at) = TAB_OF.binary_search_by(|(id, _)| id.cmp(&command)) {
         return tab_named(TAB_OF[at].1);
     }
+    // The Insert tab's New Slide shows only the layouts
+    if command == "slide.fromOutline" {
+        return tab_named("Home");
+    }
     if command == "tool.set" {
         return tab_named(if params.get("kind").and_then(Value::as_str) == Some("ink") { "Draw" } else { "Home" });
     }
@@ -859,7 +865,7 @@ fn boxed(app: &SlideApp, ctx: &Context, many: &Many, whole: Rect, drawn: Option<
 
 /// The name of the control a person clicks for a command, as the window names it; none for work done on the slide
 fn button(app: &SlideApp, command: &str, params: &Value, formatting: bool) -> Option<String> {
-    if DIRECT.contains(&command) || command == "view.tab" || app.show.is_some() {
+    if DIRECT.contains(&command) || matches!(command, "view.tab" | "view.collapseRibbon") || app.show.is_some() {
         return None;
     }
     // Position, size and rotation given as values are dragged on the slide; with none the command opens its dialog
@@ -1259,7 +1265,9 @@ fn valued_view(app: &SlideApp, command: &str, params: &Value) -> Option<String> 
             };
             format!("{name}: {}", on_off(flag("on").unwrap_or(!now)))
         }
-        "view.collapseRibbon" => (if app.ui.ribbon_collapsed { "Expand the ribbon" } else { "Collapse the ribbon" }).to_owned(),
+        "view.collapseRibbon" => {
+            (if app.ui.ribbon_collapsed { "Expand the ribbon: double-click the tab" } else { "Collapse the ribbon: double-click the tab" }).to_owned()
+        }
         "view.zoom" => format!("Zoom {}%", amount(number(params, "percent")?)),
         "view.gridOptions" => {
             let mut said = vec![];
@@ -1562,7 +1570,7 @@ fn clip(text: &str) -> String {
 }
 
 /// Where a command works, after its button
-fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<Stop> {
+fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value, clicked: bool) -> Vec<Stop> {
     let group = command.split('.').next().unwrap_or(command);
     // A slide show fills the screen: a click on it moves the show on; a key is pressed where the pointer is
     if app.show.is_some() {
@@ -1574,6 +1582,11 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<S
     }
     if command == "view.pane" && params.get("pane").is_some_and(Value::is_null) {
         return found(pane_close(ctx), "the pane's Close button");
+    }
+    // The ribbon collapses and comes back by a double click on the tab that shows
+    if command == "view.collapseRibbon" {
+        let label = tab_named(&app.ui.tab).map_or(app.ui.tab.as_str(), |(_, label)| label);
+        return found(find(ctx, label, Find::Tab).map(|rect| rect.center()), "the ribbon's tab");
     }
     if group == "show" || group == "view" || command == "file.new" {
         return Vec::new();
@@ -1590,12 +1603,12 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<S
     if let Some(stop) = new_shape(app, command, params) {
         return vec![stop];
     }
-    elsewhere(app, ctx, command, params)
+    elsewhere(app, ctx, command, params, clicked)
 }
 
 /// Where a command that is not done on a shape's handles or its text works: the slide, its thumbnail, the notes, a
 /// place on the slide, or the shapes it works on
-fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<Stop> {
+fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value, clicked: bool) -> Vec<Stop> {
     let group = command.split('.').next().unwrap_or(command);
     // A theme changes the whole slide: nothing on it to click
     if matches!(group, "design" | "theme") {
@@ -1620,6 +1633,10 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
             .collect();
     }
     if group == "slide" {
+        // The current slide's command needs no click on its thumbnail once its control was clicked
+        if clicked && index.is_none() {
+            return Vec::new();
+        }
         return found(thumb(app, ctx, index).map(|rect| rect.center()), "the slide's thumbnail");
     }
     if let (Some(x), Some(y)) = (params.get("x").and_then(Value::as_f64), params.get("y").and_then(Value::as_f64)) {
@@ -1633,8 +1650,8 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
     }
     // Delete is pressed on the shape it removes, which goes only once the pointer is there
     match shapes.first() {
-        Some(id) => found(shape(app, *id).map(|rect| rect.center()), "the shape"),
-        None => Vec::new(),
+        Some(id) if !clicked => found(shape(app, *id).map(|rect| rect.center()), "the shape"),
+        _ => Vec::new(),
     }
 }
 

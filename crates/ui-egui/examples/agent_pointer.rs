@@ -106,12 +106,10 @@ struct Dc5 {
     b: u64,
     c: u64,
     table: u64,
-    art: u64,
-    chart: u64,
 }
 
-/// The round-5 scenes' deck: two boxes, a text box and a table on the first slide, a diagram and a chart on the
-/// second, a title to find on the third
+/// The round-5 scenes' deck: two boxes, a text box and a table on the first slide, an empty second slide for the
+/// agent's diagram and chart, a title to find on the third
 fn dc5_deck(app: &mut SlideApp) -> Dc5 {
     let mut run = |command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
     let id = |value: serde_json::Value| value["id"].as_u64().unwrap_or(0);
@@ -121,8 +119,6 @@ fn dc5_deck(app: &mut SlideApp) -> Dc5 {
     let c = id(run("insert.textBox", json!({"rect": [560.0, 80.0, 300.0, 60.0], "text": "Harbour lights"})));
     let table = id(run("insert.table", json!({"rows": 3, "cols": 3, "rect": [80.0, 260.0, 420.0, 150.0]})));
     run("slide.new", json!({"layout": "blank"}));
-    let art = id(run("insert.smartArt", json!({"kind": "cycle"})));
-    let chart = id(run("insert.chart", json!({"type": "column", "rect": [560.0, 250.0, 300.0, 200.0]})));
     run("slide.new", json!({"layout": "title"}));
     let title = app
         .session
@@ -135,12 +131,12 @@ fn dc5_deck(app: &mut SlideApp) -> Dc5 {
     run("slide.go", json!({"index": 0}));
     run("edit.select", json!({"ids": [table]}));
     run("view.tab", json!({"tab": "Home"}));
-    Dc5 { a, b, c, table, art, chart }
+    Dc5 { a, b, c, table }
 }
 
 /// The round-5 scenes: the steps the bulk-3 test found wrong, in the order of its report
 fn dc5_calls(d: &Dc5) -> Vec<(&'static str, serde_json::Value)> {
-    let Dc5 { a, b, c, table, art, chart } = *d;
+    let Dc5 { a, b, c, table } = *d;
     vec![
         ("tool.set", json!({"kind": "ink"})),
         ("tool.set", json!({"kind": "select"})),
@@ -180,11 +176,14 @@ fn dc5_calls(d: &Dc5) -> Vec<(&'static str, serde_json::Value)> {
         ("transition.set", json!({"kind": "push"})),
         ("transition.options", json!({"option": "u"})),
         ("slide.go", json!({"index": 1})),
-        ("smartArt.addNode", json!({"id": art, "text": "Fourth"})),
-        ("smartArt.layout", json!({"id": art, "kind": "process"})),
-        ("smartArt.colors", json!({"id": art, "colors": "colorful"})),
-        ("smartArt.style", json!({"id": art, "style": "intense"})),
-        ("chart.type", json!({"id": chart, "type": "Pie"})),
+        // The diagram and the chart come selected: their commands work on the selection
+        ("insert.smartArt", json!({"kind": "cycle"})),
+        ("smartArt.addNode", json!({"text": "Fourth"})),
+        ("smartArt.layout", json!({"kind": "process"})),
+        ("smartArt.colors", json!({"colors": "colorful"})),
+        ("smartArt.style", json!({"style": "intense"})),
+        ("insert.chart", json!({"type": "column", "rect": [560.0, 250.0, 300.0, 200.0]})),
+        ("chart.type", json!({"type": "Pie"})),
         ("text.replace", json!({"text": "Tide", "with": "Wave"})),
         ("slide.fromOutline", json!({"text": "Alpha\nBeta"})),
         ("view.ruler", json!({})),
