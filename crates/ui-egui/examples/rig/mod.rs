@@ -45,16 +45,15 @@ pub fn start(dir: &Path, method: &'static str, key: &'static str, calls: Vec<(&'
     let mut kept = std::collections::HashMap::<String, Value>::new();
     let mut call = move |client: &mut automation::client::ControlClient, command: &str, params: Value| {
         let (command, keep) = command.split_once('=').map_or((command, None), |(command, keep)| (command, Some(keep)));
-        if params.to_string().contains("\"$title\"") || params.to_string().contains("\"$body\"") {
-            if let Ok(slide) = call(client, "slide.inspect", json!({})) {
-                for shape in slide["shapes"].as_array().into_iter().flatten() {
-                    let name = match shape["placeholder"].as_str() {
-                        Some("title" | "ctrTitle") => "title",
-                        Some(_) => "body",
-                        None => continue,
-                    };
-                    kept.entry(format!("${name}")).or_insert_with(|| shape["id"].clone());
-                }
+        let placeholders = params.to_string().contains("\"$title\"") || params.to_string().contains("\"$body\"");
+        if placeholders && let Ok(slide) = call(client, "slide.inspect", json!({})) {
+            for shape in slide["shapes"].as_array().into_iter().flatten() {
+                let name = match shape["placeholder"].as_str() {
+                    Some("title" | "ctrTitle") => "title",
+                    Some(_) => "body",
+                    None => continue,
+                };
+                kept.entry(format!("${name}")).or_insert_with(|| shape["id"].clone());
             }
         }
         let reply = call(client, command, filled(params, &kept));
