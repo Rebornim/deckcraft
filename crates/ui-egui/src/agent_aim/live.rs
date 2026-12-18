@@ -567,7 +567,13 @@ fn font_size(app: &SlideApp, params: &Value) -> Option<Vec<Step>> {
     let size = params.get("size")?.as_f64()?;
     let mut out = selecting(app, "format.size", params);
     out.extend(home_unless(app, &[]));
-    typed_field(&mut out, At::Field("Font size".to_owned(), Find::First), &number(size), true);
+    // A size the list offers is picked from it, as the box opens its list on a click; another is typed
+    if deckcraft_engine::cmd::format::SIZES.iter().any(|offered| (offered - size).abs() < 1e-6) {
+        out.push(Step::click(At::Field("Font size".to_owned(), Find::First)));
+        out.push(Step::click(At::Item(size.to_string())));
+    } else {
+        typed_field(&mut out, At::Field("Font size".to_owned(), Find::First), &number(size), true);
+    }
     Some(out)
 }
 
