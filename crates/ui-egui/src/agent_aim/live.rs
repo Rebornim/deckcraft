@@ -188,6 +188,8 @@ pub(crate) struct Live {
     /// How much of a step's text is typed
     typed: usize,
     pressed: bool,
+    /// Where the window's pointer was last moved to in a drag
+    moved_to: Option<Pos2>,
     /// The pointer waits while the window takes the input of this frame
     hold: bool,
     /// The request, once the pointer has done its part, and since when every step is done
@@ -201,6 +203,27 @@ impl Live {
     pub(crate) fn answering(&self) -> bool {
         self.request.is_some()
     }
+}
+
+/// Where the command being done through the window is, for a recording's log
+pub(crate) fn trace(app: &SlideApp, ctx: &Context) -> String {
+    let idle = WindowHost::of(ctx).injected_idle();
+    let Some(live) = app.agent_live.as_ref() else { return format!("idle={idle} no command") };
+    let next = live.steps.iter().position(|step| !step.done);
+    let step = next.and_then(|i| live.steps.get(i));
+    format!(
+        "idle={idle} {} step {next:?} of {} {:?} {:?} at {:?} pressed={} typed={} answering={} noroute={:?} failed={:?}",
+        live.command,
+        live.steps.len(),
+        step.map(|step| &step.at),
+        step.map(|step| &step.act),
+        step.and_then(|step| step.rect),
+        live.pressed,
+        live.typed,
+        live.request.is_some(),
+        live.noroute,
+        live.failed,
+    )
 }
 
 /// One command's outcome, for the recording's count
@@ -247,6 +270,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         noroute: None,
         typed: 0,
         pressed: false,
+        moved_to: None,
         hold: false,
         request: None,
         finished_at: None,
@@ -677,22 +701,45 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
 /// other corner (or where the pointer is, once its show is over)
 fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, rect: Rect, ending: bool) -> Option<()> {
     let (from, to) = (rect.left_top(), rect.right_bottom());
+    let at = now_at(ctx).0;
     if !live.pressed {
-        landed(ctx, from).then(|| {
+        // The pointer may be a hair past the corner by the frame it gets there
+        let on_the_way = at.is_some_and(|at| landed(ctx, from) || along(from, to, at));
+        on_the_way.then(|| {
             host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::default(), true);
             live.pressed = true;
+            live.moved_to = Some(from);
         })?;
         return Some(());
     }
-    let at = now_at(ctx).0.unwrap_or(to);
-    host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
+    // A move only when the pointer moved: input queued every frame would keep the window from ever being idle, and
+    // the pointer steps only then
+    let at = at.unwrap_or(to);
+    let moved = live.moved_to.is_none_or(|last| last.distance(at) > 0.5);
+    if moved {
+        host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
+        live.moved_to = Some(at);
+    }
     if landed(ctx, to) || ending {
         host.inject_release(ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
         host.inject_click(ViewportId::ROOT, to, PointerButton::Primary, 0, Mods::default(), false);
         live.pressed = false;
         live.steps[i].done = true;
+        return Some(());
     }
-    Some(())
+    moved.then_some(())
+}
+
+/// Whether `at` is on the line from `from` to `to`, past `from`
+fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
+    let line = to - from;
+    let length = line.length();
+    if length < 1.0 {
+        return false;
+    }
+    let ahead = (at - from).dot(line) / length;
+    let off = ((at - from) - line * (ahead / length)).length();
+    ahead > 0.0 && ahead <= length && off < 2.0
 }
 
 /// Types the next character of a step's text: a new line is Enter

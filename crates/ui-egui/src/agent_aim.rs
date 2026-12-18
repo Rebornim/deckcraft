@@ -6,7 +6,7 @@
 
 mod live;
 
-pub(crate) use live::{Live, Outcome, claim, drive, finish};
+pub(crate) use live::{Live, Outcome, claim, drive, finish, trace};
 
 use craft::automation::pointer::{Stop, Work, aim, note, noted, now_at};
 use craft::behavior::kurbo;

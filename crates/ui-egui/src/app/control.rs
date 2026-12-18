@@ -75,6 +75,12 @@ impl SlideApp {
         self.agent_outcomes.iter().map(|o| (o.command.clone(), o.outcome, o.why.clone())).collect()
     }
 
+    /// Where the agent's command being done through the window is: its step, and whether the window took its input.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agent_trace(&self, ctx: &egui::Context) -> String {
+        crate::agent_aim::trace(self, ctx)
+    }
+
     /// The folders in force for this pass: the agent folders while input an agent queued is still
     /// to be handled, otherwise none (the person's own input).
     pub(crate) fn agent_scope(&self) -> Option<Arc<AutomationRoots>> {

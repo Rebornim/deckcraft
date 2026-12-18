@@ -408,6 +408,8 @@ fn main() {
     // Each change to the deck, with where the pointer is as it lands: a change before the pointer's click shows here
     let mut doc = None;
     let mut told = 0;
+    let mut trace = String::new();
+    let mut timeouts = 0;
     let save = |frame: usize| {
         if frame.is_multiple_of(every) {
             let picture = cell.borrow_mut().render().unwrap();
@@ -422,6 +424,10 @@ fn main() {
         },
         |reply| {
             if let Some((command, reply)) = reply {
+                if reply.as_ref().is_err_and(|e| e.contains("timeout")) {
+                    timeouts += 1;
+                    assert!(timeouts < 3, "{command} and the command before it timed out");
+                }
                 println!("REPLY f{frame:04} {command}: {}", reply.map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
                 let (at, _) = pointer::now_at(&cell.borrow().ctx);
                 println!("   pointer {at:?}");
@@ -438,6 +444,15 @@ fn main() {
                 println!("CHANGE f{frame:04} pointer {at:?} during the show of {acting:?}");
             }
             doc = now;
+            if dc6 {
+                let h = cell.borrow();
+                let now = h.state().0.agent_trace(&h.ctx);
+                if now != trace {
+                    let (at, _) = pointer::now_at(&h.ctx);
+                    println!("TRACE f{frame:04} pointer {at:?} {now}");
+                    trace = now;
+                }
+            }
             save(frame);
             frame += 1;
         },
