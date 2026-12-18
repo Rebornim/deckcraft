@@ -71,7 +71,7 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
             close_last(ctx, None);
             // The caption keeps the words it had before the command ran: a toggle's state has turned since
             let of = (command.to_owned(), params.to_string());
-            let last = ctx.data(|data| data.get_temp::<Route>(Id::new("deckcraft agent route ran"))).filter(|route| route.of == of);
+            let last = ctx.data(|data| data.get_temp::<Route>(Id::unique("deckcraft agent route ran"))).filter(|route| route.of == of);
             work.label = last.map_or_else(|| caption(app, command, params), |route| route.label);
             let shapes = changed_shapes(app, command, params);
             work.outlines = shapes.iter().filter_map(|id| outline(app, *id)).collect();
@@ -90,7 +90,7 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
             return Some(work);
         }
         // The way is decided as the show starts and kept to its end: the stops must not change on the way
-        let key = Id::new(("deckcraft agent route", command, params.to_string(), run_count(ctx)));
+        let key = Id::unique(("deckcraft agent route", command, params.to_string(), run_count(ctx)));
         close_last(ctx, Some(key));
         // A route last seen a moment ago is this show's; an older one, an earlier show of the same command
         let pass = ctx.cumulative_pass_nr();
@@ -194,7 +194,7 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) -> Aimed {
             stops.extend(target(app, ctx, command, params));
         }
         ctx.data_mut(|data| {
-            data.insert_temp(Id::new("deckcraft agent route ran"), route.clone());
+            data.insert_temp(Id::unique("deckcraft agent route ran"), route.clone());
             data.insert_temp(key, route);
         });
         // No stops: the pointer finds the command's own button by its name
@@ -236,7 +236,7 @@ struct Route {
 
 /// Closes the menu or dialog the pointer opened for the last command, once it ran or another command's show began
 fn close_last(ctx: &Context, now: Option<Id>) {
-    let last = Id::new("deckcraft agent route ran");
+    let last = Id::unique("deckcraft agent route ran");
     let Some(mut route) = ctx.data(|data| data.get_temp::<Route>(last)) else { return };
     if !route.opened || route.closed || (now.is_some() && route.key == now) {
         return;
@@ -327,6 +327,9 @@ fn tab_shown(app: &SlideApp, id: &str) -> bool {
         "Shape Format" => tab_open(app, "Shape Format"),
         "Table Design" | "Layout" => tab_open(app, "Table Design"),
         "SmartArt Design" => app.session.active().is_some_and(|state| deckcraft_engine::cmd::smartart::selected(state).is_some()),
+        "Chart Design" => {
+            app.session.active().is_some_and(|state| state.selected_shapes().iter().any(|shape| matches!(shape.kind, ShapeKind::Chart(_))))
+        }
         _ => true,
     }
 }
@@ -534,13 +537,7 @@ fn shape_name(app: &SlideApp, params: &Value) -> Option<String> {
 fn way(app: &SlideApp, ctx: &Context, command: &str, params: &Value, formatting: bool) -> Option<Way> {
     let text = |key: &str| params.get(key).and_then(Value::as_str);
     let flag = |key: &str| params.get(key).and_then(Value::as_bool);
-    let state = app.session.active()?;
     let row = |rows: &[(&str, &str)], key: &str| rows.iter().find(|(id, _)| Some(*id) == text(key)).map(|(_, label)| (*label).to_owned());
-    // The Selection pane's rows and buttons: its button opens it first
-    let pane = |item: String| {
-        let open = app.ui.pane.as_deref() == Some("selection");
-        Some(Way { opener: (!open).then(|| "Selection Pane".to_owned()), find: Find::First, item: Some(item), dialog: false })
-    };
     match command {
         "slide.new" if params.get("layout").is_some() => Way::menu("New Slide options", layout_name(app, params.get("layout")?)?),
         "slide.layout" => Way::menu("Layout", layout_name(app, params.get("layout")?)?),
@@ -625,6 +622,22 @@ fn way(app: &SlideApp, ctx: &Context, command: &str, params: &Value, formatting:
         "view.gridOptions" => Way::dialog("Grid Options"),
         "design.headerFooter" => Way::dialog("Header & Footer"),
         "edit.pasteSpecial" => Way::menu("Paste options", "Paste Special…"),
+        _ => way_more(app, ctx, command, params),
+    }
+}
+
+/// The menus, galleries and panes of tables, diagrams, the Design and Transitions tabs and the Selection pane
+fn way_more(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Way> {
+    let text = |key: &str| params.get(key).and_then(Value::as_str);
+    let flag = |key: &str| params.get(key).and_then(Value::as_bool);
+    let state = app.session.active()?;
+    let row = |rows: &[(&str, &str)], key: &str| rows.iter().find(|(id, _)| Some(*id) == text(key)).map(|(_, label)| (*label).to_owned());
+    // The Selection pane's rows and buttons: its button opens it first
+    let pane = |item: String| {
+        let open = app.ui.pane.as_deref() == Some("selection");
+        Some(Way { opener: (!open).then(|| "Selection Pane".to_owned()), find: Find::First, item: Some(item), dialog: false })
+    };
+    match command {
         "table.deleteRow" => Way::menu("Delete", "Delete Rows"),
         "table.deleteColumn" => Way::menu("Delete", "Delete Columns"),
         "table.cellMargins" => {
@@ -1567,6 +1580,9 @@ fn target(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Vec<S
     if let Some(stops) = on_slide(app, command, params) {
         return stops;
     }
+    if let Some(stops) = particular(app, ctx, command, params) {
+        return stops;
+    }
     if group == "text" || (matches!(group, "format" | "font" | "paragraph") && editing(app)) {
         return text_target(app, ctx, command, params);
     }
@@ -1590,9 +1606,6 @@ fn elsewhere(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Ve
     if command == "slide.new" {
         // The new slide does not exist yet: it lights up once it does
         return Vec::new();
-    }
-    if let Some(stops) = particular(app, ctx, command, params) {
-        return stops;
     }
     let index = params.get("index").and_then(Value::as_u64).map(|index| index as usize);
     if group == "transition" {
