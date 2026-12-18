@@ -19,17 +19,11 @@ impl SlideApp {
     /// frame's first pass only, and the command states the frame's passes show are taken after it ran.
     /// The agents link's requests run with the agent folders in force ([`crate::agents`]).
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
-        // The pointer opens the ribbon tab that holds the button of the command it acts out
+        // The agent's command is done through the window: each step's input goes in as the pointer lands on it
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let aimed = crate::agent_aim::point(self, ctx);
-            if let Some(tab) = aimed.tab {
-                self.ui.tab = tab.into();
-            }
-            // The pointer's box selects the things it has taken in so far, as a person's box would
-            if let Some((command, params)) = aimed.select {
-                let _ = self.run(command, params);
-            }
+            crate::agent_aim::drive(self, ctx);
+            crate::agent_aim::point(self, ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);
@@ -40,7 +34,14 @@ impl SlideApp {
         }
         let roots = self.control_roots.clone();
         while host.injected_idle() {
+            // One command done through the window at a time: the next waits for its answer
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.agent_live.as_ref().is_some_and(|live| live.answering()) {
+                break;
+            }
             let Some(request) = channel.next_request() else { break };
+            #[cfg(not(target_arch = "wasm32"))]
+            let Some(request) = crate::agent_aim::claim(self, request) else { continue };
             let reply = file_access::confine(roots.as_ref(), || control::handle(self, ctx, &request));
             // The keys and clicks it queued fire their commands in later passes: they stay held to the folders.
             if let Some(roots) = &roots
@@ -50,11 +51,28 @@ impl SlideApp {
             }
             channel.settle(request, reply, control::document_id(self), settle_ms(ctx.global_style().animation_time));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_aim::finish(self, ctx, &mut channel);
         let document = control::document_id(self);
         channel.captures.note_windows(&host, document);
         let finished = channel.captures.drain(craft::ui::runtime::motion::now(), document);
         control::finish_captures(self, &mut channel, finished);
         self.control = Some(channel);
+    }
+
+    /// Keeps the agent folders in force while the input the agent pointer just gave the window is handled.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hold_agent_scope(&mut self) {
+        if let Some(roots) = &self.control_roots {
+            self.agent_input = Some(AgentInput { roots: roots.clone(), idle_since: None });
+        }
+    }
+
+    /// What became of each agent command: done through the window (`ROUTED`), run as it is with no way through the
+    /// window yet (`NOROUTE`), run as it is after the way came to another result (`MISMATCH`), or the show's keys.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agent_outcomes(&self) -> Vec<(String, &'static str, String)> {
+        self.agent_outcomes.iter().map(|o| (o.command.clone(), o.outcome, o.why.clone())).collect()
     }
 
     /// The folders in force for this pass: the agent folders while input an agent queued is still

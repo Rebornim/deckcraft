@@ -204,10 +204,77 @@ fn dc5_calls(d: &Dc5) -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// The round-6 scene's shapes
+struct Dc6 {
+    rect: u64,
+    star: u64,
+    text: u64,
+    table: u64,
+}
+
+/// The round-6 scene: a box, a star and a text box on the first slide, a table on the second, a title on the third
+fn dc6_deck(app: &mut SlideApp) -> Dc6 {
+    let mut run = |command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
+    let id = |value: serde_json::Value| value["id"].as_u64().unwrap_or(0);
+    run("slide.layout", json!({"layout": "blank"}));
+    let rect = id(run("shape.insert", json!({"preset": "rect", "rect": [80.0, 70.0, 160.0, 100.0]})));
+    let star = id(run("shape.insert", json!({"preset": "star5", "rect": [600.0, 60.0, 90.0, 90.0]})));
+    let text = id(run("insert.textBox", json!({"rect": [520.0, 300.0, 260.0, 60.0], "text": "Night swim"})));
+    run("slide.new", json!({"layout": "blank"}));
+    let table = id(run("insert.table", json!({"rows": 3, "cols": 3, "rect": [100.0, 100.0, 420.0, 150.0]})));
+    run("slide.go", json!({"index": 0}));
+    run("edit.deselect", json!({}));
+    run("view.tab", json!({"tab": "Home"}));
+    Dc6 { rect, star, text, table }
+}
+
+/// The round-6 calls: the bulk-5 report's worst steps, done through the window, with setup steps between them
+fn dc6_calls(d: &Dc6) -> Vec<(&'static str, serde_json::Value)> {
+    let Dc6 { rect, star, text, table } = *d;
+    vec![
+        ("view.tab", json!({"tab": "Insert"})),
+        ("shape.insert", json!({"preset": "roundRect", "rect": [200.0, 160.0, 220.0, 140.0]})),
+        ("shape.fill", json!({"color": "#1971C2"})),
+        ("shape.fill", json!({"color": "#FF0000"})),
+        ("shape.line", json!({"color": "#00B050"})),
+        ("arrange.sendBackward", json!({})),
+        ("arrange.bringForward", json!({})),
+        ("arrange.bringToFront", json!({"id": star})),
+        ("edit.select", json!({"ids": [rect, star]})),
+        ("arrange.group", json!({})),
+        ("arrange.ungroup", json!({})),
+        ("edit.select", json!({"ids": [text]})),
+        ("format.size", json!({"size": 32.0})),
+        ("format.bold", json!({})),
+        ("format.fontDialog", json!({"size": 28.0, "bold": false, "italic": true})),
+        ("format.caps", json!({"caps": "small"})),
+        ("format.align", json!({"align": "right"})),
+        ("text.edit", json!({"end": true})),
+        ("text.insert", json!({"text": " tonight"})),
+        ("text.exit", json!({})),
+        ("insert.textBox", json!({"rect": [100.0, 380.0, 300.0, 50.0], "text": "Typed by the agent"})),
+        ("shape.effects", json!({"shadow": "outer"})),
+        ("slide.go", json!({"index": 1})),
+        ("table.insertRowBelow", json!({"id": table, "row": 1})),
+        ("table.insertColumnRight", json!({"id": table, "col": 0})),
+        ("table.deleteRow", json!({"id": table, "row": 3})),
+        ("table.deleteColumn", json!({"id": table, "col": 1})),
+        ("slide.new", json!({"layout": "titleOnly"})),
+        ("slide.new", json!({"layout": "blank"})),
+        ("view.tab", json!({"tab": "Design"})),
+        ("view.tab", json!({"tab": "Home"})),
+        ("slide.go", json!({"index": 0})),
+        ("shape.fill", json!({"id": 999_999, "color": "#FFFFFF"})),
+    ]
+}
+
 fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).expect("output folder"));
     let bulk = std::env::args().nth(2).as_deref() == Some("bulk");
     let dc5 = std::env::args().nth(2).as_deref() == Some("dc5");
+    let dc6 = std::env::args().nth(2).as_deref() == Some("dc6");
+    let scene6 = Arc::new(std::sync::Mutex::new(None));
+    let built6 = scene6.clone();
     let stars = Arc::new(std::sync::Mutex::new(Vec::new()));
     let made = stars.clone();
     let scene = Arc::new(std::sync::Mutex::new(None));
@@ -218,7 +285,7 @@ fn main() {
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.clone();
     let mut h: egui_kittest::Harness<'_, Window> =
-        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().with_step_dt(rig::DT).build_eframe(move |cc| {
+        egui_kittest::Harness::builder().with_size(egui::vec2(1920.0, 1009.0)).wgpu().with_step_dt(rig::DT).build_eframe(move |cc| {
             let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default());
             let platform = Platform {
                 install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
@@ -246,6 +313,9 @@ fn main() {
             }
             if dc5 {
                 *built.lock().unwrap() = Some(dc5_deck(&mut app));
+            }
+            if dc6 {
+                *built6.lock().unwrap() = Some(dc6_deck(&mut app));
             }
             Window(app)
         });
@@ -316,17 +386,27 @@ fn main() {
         // The error, where the pointer is
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
-    let calls = match scene.lock().unwrap().as_ref() {
-        Some(scene) => dc5_calls(scene),
-        None if bulk => bulk_calls(&stars.lock().unwrap()),
-        None => old,
+    let calls = match (scene.lock().unwrap().as_ref(), scene6.lock().unwrap().as_ref()) {
+        (Some(scene), _) => dc5_calls(scene),
+        (_, Some(scene)) => dc6_calls(scene),
+        _ if bulk => bulk_calls(&stars.lock().unwrap()),
+        _ => old,
     };
-    let mut session = rig::start(&dir, "engine.execute", "command", calls, false);
+    // An agent's pace: the next command a moment after the answer (live, about two seconds from command to command)
+    let gap = if dc6 { 30 } else { 0 };
+    let mut session = rig::start(&dir, "engine.execute", "command", calls, false, gap);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
-    let every = if bulk { 1 } else { 2 };
+    let every = if bulk {
+        1
+    } else if dc6 {
+        3
+    } else {
+        2
+    };
     // Each change to the deck, with where the pointer is as it lands: a change before the pointer's click shows here
     let mut doc = None;
+    let mut told = 0;
     let save = |frame: usize| {
         if frame.is_multiple_of(every) {
             let picture = cell.borrow_mut().render().unwrap();
@@ -342,13 +422,19 @@ fn main() {
         |reply| {
             if let Some((command, reply)) = reply {
                 println!("REPLY f{frame:04} {command}: {}", reply.map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
-                let (at, changed) = pointer::now_at(&cell.borrow().ctx);
-                println!("   pointer {at:?} last changed {changed:?}");
+                let (at, _) = pointer::now_at(&cell.borrow().ctx);
+                println!("   pointer {at:?}");
+                let outcomes = cell.borrow().state().0.agent_outcomes();
+                for (command, outcome, why) in outcomes.iter().skip(told) {
+                    println!("{outcome} {command}: {why}");
+                }
+                told = outcomes.len();
             }
             let now = cell.borrow().state().0.session.active().map(|state| Arc::as_ptr(&state.doc) as usize);
             if doc.is_some() && now != doc {
                 let (at, _) = pointer::now_at(&cell.borrow().ctx);
-                println!("CHANGE f{frame:04} pointer {at:?}");
+                let acting = pointer::acting(&cell.borrow().ctx).map(|(_, command, _)| command);
+                println!("CHANGE f{frame:04} pointer {at:?} during the show of {acting:?}");
             }
             doc = now;
             save(frame);
@@ -374,6 +460,10 @@ fn main() {
         );
     }
     notarget(&pointer::played(&h.ctx));
+    let outcomes = h.state().0.agent_outcomes();
+    for kind in ["ROUTED", "NOROUTE", "MISMATCH", "INPUT"] {
+        println!("OUTCOME {kind} {} of {}", outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count(), outcomes.len());
+    }
 }
 
 /// Each command whose pointer found nothing to go to (it stayed put instead of going somewhere else), and their count:

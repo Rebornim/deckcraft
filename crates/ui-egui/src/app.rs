@@ -145,6 +145,10 @@ impl SlideApp {
             agent_input: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_live: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_outcomes: Vec::new(),
             autosave: None,
             notices,
             palette_open: false,

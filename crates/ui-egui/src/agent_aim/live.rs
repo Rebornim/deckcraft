@@ -1,0 +1,838 @@
+//! An agent's command done through the window itself, as a person does it: the pointer goes to each control and the
+//! window gets a real click, drag or key there, so the window's own handlers make the change, on the click.
+//!
+//! Before the first step the command is run once on the document and taken back: that is the result the agent asked
+//! for. Once the last step is done the window's document must equal it. When a command has no way through the window
+//! here ([`ROUTES`]), or the way went wrong, the command runs as it is, the pointer stays where it is, and the outcome
+//! log says so (`NOROUTE`, `MISMATCH`): the agent always gets the result it asked for.
+
+use std::sync::Arc;
+
+use craft::automation::control::{ControlChannel, ControlRequest, Reply};
+use craft::automation::pointer::{self, Keys, Stop, now_at};
+use craft::automation::screenshot::settle_ms;
+use craft::behavior::PointerButton;
+use craft::keymap::{Key, Mods};
+use craft::ui::runtime::windows::{Released, WindowHost};
+use deckcraft_engine::{DocState, UiRequest};
+use deckcraft_model::ShapeId;
+use egui::{Context, Pos2, Rect, ViewportId};
+use serde_json::{Value, json};
+
+use super::{AT_CELL, Find, cell_centre, find, label, landed, named, new_box, plan_route, preset, selected, shape, tab_named, table_at, thumb};
+use crate::SlideApp;
+
+/// How a command is done through the window
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// The command's tab, its button, or the opener of its menu or gallery and the item in it
+    Ribbon,
+    /// A colour menu (its opener's name): a swatch, or the colour typed in its hex box
+    Colour(&'static str),
+    /// The Home tab's font size box, typed in
+    FontSize,
+    /// The Font dialog: its fields set one by one, then OK
+    FontDialog,
+    /// The Shapes gallery's shape, then its box dragged on the slide, then its text typed
+    Shape,
+    /// Text Box, its box dragged, its text typed
+    TextBox,
+    /// Typed at the caret
+    Type,
+    /// The ribbon tab
+    Tab,
+    /// The slide's thumbnail
+    Thumb,
+}
+
+/// The commands done through the window, and how; every other command runs as it is. Sorted by command.
+const ROUTES: &[(&str, Kind)] = &[
+    ("arrange.align", Kind::Ribbon),
+    ("arrange.bringForward", Kind::Ribbon),
+    ("arrange.bringToFront", Kind::Ribbon),
+    ("arrange.distribute", Kind::Ribbon),
+    ("arrange.flipHorizontal", Kind::Ribbon),
+    ("arrange.flipVertical", Kind::Ribbon),
+    ("arrange.group", Kind::Ribbon),
+    ("arrange.rotateLeft", Kind::Ribbon),
+    ("arrange.rotateRight", Kind::Ribbon),
+    ("arrange.sendBackward", Kind::Ribbon),
+    ("arrange.sendToBack", Kind::Ribbon),
+    ("arrange.ungroup", Kind::Ribbon),
+    ("design.colors", Kind::Ribbon),
+    ("design.effects", Kind::Ribbon),
+    ("design.fonts", Kind::Ribbon),
+    ("design.slideSize", Kind::Ribbon),
+    ("design.theme", Kind::Ribbon),
+    ("design.variant", Kind::Ribbon),
+    ("format.align", Kind::Ribbon),
+    ("format.anchor", Kind::Ribbon),
+    ("format.bold", Kind::Ribbon),
+    ("format.caps", Kind::FontDialog),
+    ("format.case", Kind::Ribbon),
+    ("format.clear", Kind::Ribbon),
+    ("format.columns", Kind::Ribbon),
+    ("format.direction", Kind::Ribbon),
+    ("format.fontDialog", Kind::FontDialog),
+    ("format.grow", Kind::Ribbon),
+    ("format.italic", Kind::Ribbon),
+    ("format.lineSpacing", Kind::Ribbon),
+    ("format.shrink", Kind::Ribbon),
+    ("format.size", Kind::FontSize),
+    ("format.spacing", Kind::Ribbon),
+    ("format.strikethrough", Kind::Ribbon),
+    ("format.subscript", Kind::Ribbon),
+    ("format.superscript", Kind::Ribbon),
+    ("format.textShadow", Kind::Ribbon),
+    ("format.textWarp", Kind::Ribbon),
+    ("format.underline", Kind::Ribbon),
+    ("insert.textBox", Kind::TextBox),
+    ("shape.change", Kind::Ribbon),
+    ("shape.fill", Kind::Colour("Shape Fill options")),
+    ("shape.flip", Kind::Ribbon),
+    ("shape.insert", Kind::Shape),
+    ("shape.line", Kind::Colour("Shape Outline options")),
+    ("slide.go", Kind::Thumb),
+    ("slide.layout", Kind::Ribbon),
+    ("slide.new", Kind::Ribbon),
+    ("table.borders", Kind::Ribbon),
+    ("table.cellMargins", Kind::Ribbon),
+    ("table.deleteColumn", Kind::Ribbon),
+    ("table.deleteRow", Kind::Ribbon),
+    ("table.distributeColumns", Kind::Ribbon),
+    ("table.distributeRows", Kind::Ribbon),
+    ("table.insertColumnLeft", Kind::Ribbon),
+    ("table.insertColumnRight", Kind::Ribbon),
+    ("table.insertRowAbove", Kind::Ribbon),
+    ("table.insertRowBelow", Kind::Ribbon),
+    ("table.style", Kind::Ribbon),
+    ("text.insert", Kind::Type),
+    ("transition.set", Kind::Ribbon),
+    ("view.tab", Kind::Tab),
+];
+
+/// Where a step works
+#[derive(Clone, Debug)]
+enum At {
+    /// A ribbon tab, by its name on screen
+    Tab(&'static str),
+    /// A control by its name
+    Named(String, Find),
+    /// An item of what the step before opened, by its name
+    Item(String),
+    /// A text box by its name
+    Field(String, Find),
+    Shape(ShapeId),
+    Cell(ShapeId, usize, usize),
+    Thumb(usize),
+    /// The box the command's `rect` names on the slide, dragged out corner to corner
+    NewBox,
+    /// The caret of the text being edited
+    Caret,
+    /// Where the pointer already is
+    Here,
+}
+
+/// What a step does there
+#[derive(Clone, Debug)]
+enum Do {
+    Click(Mods),
+    Drag,
+    Type(String),
+    /// A key, with the keys it shows beside the pointer
+    Key(Key, Mods, &'static str),
+}
+
+#[derive(Clone, Debug)]
+struct Step {
+    at: At,
+    act: Do,
+    done: bool,
+    /// Where it was last found on screen
+    rect: Option<Rect>,
+}
+
+impl Step {
+    fn new(at: At, act: Do) -> Self {
+        Self { at, act, done: false, rect: None }
+    }
+
+    fn click(at: At) -> Self {
+        Self::new(at, Do::Click(Mods::default()))
+    }
+
+    fn key(key: Key, mods: Mods, shown: &'static str) -> Self {
+        Self::new(At::Here, Do::Key(key, mods, shown))
+    }
+}
+
+/// What the command does to the document, run once and taken back before the window does it
+struct Expected {
+    before: DocState,
+    doc: Arc<deckcraft_model::Presentation>,
+    slide: usize,
+    reply: Value,
+}
+
+/// The command being done through the window
+pub(crate) struct Live {
+    id: usize,
+    command: String,
+    params: Value,
+    steps: Vec<Step>,
+    expected: Option<Expected>,
+    /// The tab `view.tab` opens, checked in place of the document
+    tab: Option<&'static str>,
+    /// Why it runs as it is, when it has no way through the window
+    noroute: Option<String>,
+    /// How much of a step's text is typed
+    typed: usize,
+    pressed: bool,
+    /// The pointer waits while the window takes the input of this frame
+    hold: bool,
+    /// The request, once the pointer has done its part, and since when every step is done
+    request: Option<ControlRequest>,
+    finished_at: Option<f64>,
+    failed: Option<String>,
+}
+
+impl Live {
+    /// The pointer has done its part and the window's result is being checked: the next request waits.
+    pub(crate) fn answering(&self) -> bool {
+        self.request.is_some()
+    }
+}
+
+/// One command's outcome, for the recording's count
+#[derive(Clone, Debug)]
+pub struct Outcome {
+    pub command: String,
+    /// `ROUTED`, `NOROUTE`, `MISMATCH` or `INPUT` (the show's keys)
+    pub outcome: &'static str,
+    pub why: String,
+}
+
+/// Starts, steps and ends the command being done through the window: once a frame, before the pointer is told where
+/// to go
+pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
+    if let Some(live) = app.agent_live.as_ref()
+        && live.request.is_some()
+    {
+        return;
+    }
+    let acting = pointer::acting(ctx);
+    let fresh = acting.as_ref().is_some_and(|(id, ..)| app.agent_live.as_ref().is_none_or(|live| live.id != *id));
+    if fresh && let Some((id, command, params)) = acting {
+        app.agent_live = Some(Box::new(start(app, ctx, id, command, params)));
+    }
+    let Some(mut live) = app.agent_live.take() else { return };
+    if std::mem::take(&mut live.hold) {
+        pointer::pause(ctx);
+    }
+    if live.noroute.is_none() && step(app, ctx, &mut live) {
+        app.hold_agent_scope();
+    }
+    app.agent_live = Some(live);
+}
+
+/// The way through the window for a command, and what it should come to
+fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: Value) -> Live {
+    let mut live = Live {
+        id,
+        command,
+        params,
+        steps: Vec::new(),
+        expected: None,
+        tab: None,
+        noroute: None,
+        typed: 0,
+        pressed: false,
+        hold: false,
+        request: None,
+        finished_at: None,
+        failed: None,
+    };
+    let kind = ROUTES.binary_search_by(|(name, _)| name.cmp(&live.command.as_str())).ok().map(|at| ROUTES[at].1);
+    let Some(kind) = kind else {
+        live.noroute = Some("no way through the window yet".to_owned());
+        return live;
+    };
+    if kind == Kind::Tab {
+        let tab = live.params.get("tab").and_then(Value::as_str).and_then(tab_named);
+        live.tab = tab.map(|(id, _)| id);
+        live.steps = tab.map(|(_, name)| Step::click(At::Tab(name))).into_iter().collect();
+    } else {
+        let opened = (kind == Kind::FontDialog).then(|| font_opened(app)).flatten();
+        // The dialog's OK sends every field it shows
+        let (command, run) = match &opened {
+            Some(opened) => ("format.fontDialog".to_owned(), merged(opened, &live.params)),
+            None => (live.command.clone(), live.params.clone()),
+        };
+        match dry_run(app, &command, &run) {
+            Ok(expected) => live.expected = Some(expected),
+            Err(error) => live.noroute = Some(format!("the command fails: {error}")),
+        }
+        if live.noroute.is_some() {
+            return live;
+        }
+        live.steps = steps(app, ctx, kind, &live.command, &live.params, opened.as_ref()).unwrap_or_default();
+    }
+    if live.steps.is_empty() {
+        live.noroute = Some("no way through the window for these values".to_owned());
+    }
+    live
+}
+
+/// Runs the command on the document and takes it back: the result the window must come to
+fn dry_run(app: &mut SlideApp, command: &str, params: &Value) -> Result<Expected, String> {
+    let before = app.session.active().ok_or("no presentation is open")?.clone();
+    let (requests, journal) = (app.session.ui_requests.len(), app.session.journal.len());
+    let reply = app.session.execute(command, params).map_err(|e| e.to_string());
+    let after = app.session.active().map(|state| (state.doc.clone(), state.selection.slide));
+    if let Some(state) = app.session.active_mut() {
+        *state = before.clone();
+    }
+    app.session.ui_requests.truncate(requests);
+    app.session.journal.truncate(journal);
+    let (doc, slide) = after.ok_or("no presentation is open")?;
+    Ok(Expected { before, doc, slide, reply: reply? })
+}
+
+/// The values the Font dialog opens with for the selection, as its fields hold them
+fn font_opened(app: &mut SlideApp) -> Option<Value> {
+    let (requests, journal) = (app.session.ui_requests.len(), app.session.journal.len());
+    let _ = app.session.execute("format.fontDialog", &json!({}));
+    let shown = app.session.ui_requests.get(requests..).into_iter().flatten().find_map(|request| match request {
+        UiRequest::Dialog { id, params } if id == "font" => Some(params.clone()),
+        _ => None,
+    });
+    app.session.ui_requests.truncate(requests);
+    app.session.journal.truncate(journal);
+    let shown = shown?;
+    let text = |key: &str| shown[key].as_str().unwrap_or("none").to_owned();
+    Some(json!({
+        "family": shown["family"].as_str().unwrap_or("").trim(),
+        "size": shown["size"].as_f64().unwrap_or(18.0),
+        "bold": shown["bold"].as_bool().unwrap_or(false),
+        "italic": shown["italic"].as_bool().unwrap_or(false),
+        "underline": text("underline"),
+        "strike": text("strike"),
+        "baseline": text("baseline"),
+        "caps": text("caps"),
+        "spacing": shown["spacing"].as_f64().unwrap_or(0.0),
+    }))
+}
+
+/// What the Font dialog's OK sends once the command's values are set in it: every field
+fn merged(opened: &Value, params: &Value) -> Value {
+    let mut all = opened.clone();
+    if let (Some(all), Some(given)) = (all.as_object_mut(), params.as_object()) {
+        for (key, value) in given.iter().filter(|(key, _)| all.contains_key(key.as_str())) {
+            all.insert(key.clone(), value.clone());
+        }
+    }
+    all
+}
+
+/// The steps of a command, or none when this way cannot do its values
+fn steps(app: &SlideApp, ctx: &Context, kind: Kind, command: &str, params: &Value, opened: Option<&Value>) -> Option<Vec<Step>> {
+    match kind {
+        Kind::Ribbon => ribbon(app, ctx, command, params),
+        Kind::Colour(opener) => colour(app, command, params, opener),
+        Kind::FontSize => font_size(app, params),
+        Kind::FontDialog => font_dialog(app, params, opened?),
+        Kind::Shape | Kind::TextBox => new_thing(app, kind, params),
+        Kind::Type => typing(app, params),
+        Kind::Thumb => {
+            let index = params.get("index").and_then(Value::as_u64)? as usize;
+            thumb(app, ctx, Some(index))?;
+            Some(vec![Step::click(At::Thumb(index))])
+        }
+        Kind::Tab => None,
+    }
+}
+
+/// Only these keys of the command's values: the way cannot set any other
+fn only(params: &Value, keys: &[&str]) -> bool {
+    params.as_object().is_none_or(|given| given.keys().all(|key| ["id", "ids"].contains(&key.as_str()) || keys.contains(&key.as_str())))
+}
+
+/// The shapes a command names clicked first when the selection is not them: the first, then the others with Shift
+fn selecting(app: &SlideApp, command: &str, params: &Value) -> Vec<Step> {
+    if AT_CELL.contains(&command) {
+        let (id, row, col) = table_at(app, params);
+        let editing = app.session.active().and_then(|state| state.selection.text.as_ref().and_then(|text| text.cell.map(|cell| (text.shape, cell))));
+        return id.filter(|id| editing != Some((*id, (row, col)))).map(|id| Step::click(At::Cell(id, row, col))).into_iter().collect();
+    }
+    let mut ids = named(params);
+    let mut now = selected(app);
+    ids.sort_by_key(|id| id.0);
+    now.sort_by_key(|id| id.0);
+    if ids.is_empty() || ids == now {
+        return Vec::new();
+    }
+    let shift = Mods { shift: true, ..Mods::default() };
+    ids.iter().enumerate().map(|(i, id)| Step::new(At::Shape(*id), Do::Click(if i == 0 { Mods::default() } else { shift }))).collect()
+}
+
+/// The Home tab, unless the tab that shows now holds the control too
+fn home_unless(app: &SlideApp, also: &[&str]) -> Option<Step> {
+    let tab = app.ui.tab.as_str();
+    (tab != "Home" && !also.contains(&tab)).then(|| Step::click(At::Tab("Home")))
+}
+
+/// A tab, a button, or an opener and its item, as the window names them for the command
+fn ribbon(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Vec<Step>> {
+    let route = plan_route(app, ctx, command, params);
+    if route.dialog || (route.opener.is_none() && route.item.is_none()) {
+        return None;
+    }
+    let mut out = selecting(app, command, params);
+    out.extend(route.tab.map(|(_, name)| Step::click(At::Tab(name))));
+    if let Some(opener) = route.opener {
+        let name = if opener.is_empty() { label(command)?.to_owned() } else { opener };
+        out.push(Step::click(At::Named(name, route.find)));
+    }
+    out.extend(route.item.map(|item| Step::click(At::Item(item))));
+    Some(out)
+}
+
+/// A colour given as `#RRGGBB` (or without the `#`), in capitals without the `#`
+fn hex(params: &Value) -> Option<String> {
+    let color = params.get("color")?.as_str()?.trim_start_matches('#');
+    (color.len() == 6 && color.chars().all(|c| c.is_ascii_hexdigit())).then(|| color.to_ascii_uppercase())
+}
+
+/// The colour menu: the standard swatch of that colour, else the colour typed in the menu's hex box
+fn colour(app: &SlideApp, command: &str, params: &Value, opener: &str) -> Option<Vec<Step>> {
+    if !only(params, &["color"]) {
+        return None;
+    }
+    let color = hex(params)?;
+    let mut out = selecting(app, command, params);
+    out.extend(home_unless(app, &["Shape Format"]));
+    out.push(Step::click(At::Named(opener.to_owned(), Find::First)));
+    let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
+    match standard {
+        Some((_, name)) => out.push(Step::click(At::Item((*name).to_owned()))),
+        None => typed_field(&mut out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+    }
+    Some(out)
+}
+
+/// A text box clicked, its text selected and typed over, then Enter when it takes the value on Enter
+fn typed_field(out: &mut Vec<Step>, at: At, text: &str, enter: bool) {
+    let cmd = Mods { cmd: true, ..Mods::default() };
+    out.push(Step::click(at));
+    out.push(Step::key(Key::A, cmd, "Ctrl+A"));
+    out.push(Step::new(At::Here, Do::Type(text.to_owned())));
+    if enter {
+        out.push(Step::key(Key::Enter, Mods::default(), "Enter"));
+    }
+}
+
+/// A number as a person types it: `32`, `10.5`
+fn number(value: f64) -> String {
+    if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value}") }
+}
+
+fn font_size(app: &SlideApp, params: &Value) -> Option<Vec<Step>> {
+    if !only(params, &["size"]) {
+        return None;
+    }
+    let size = params.get("size")?.as_f64()?;
+    let mut out = selecting(app, "format.size", params);
+    out.extend(home_unless(app, &[]));
+    typed_field(&mut out, At::Field("Font size".to_owned(), Find::First), &number(size), true);
+    Some(out)
+}
+
+/// The Font dialog's choice boxes: the field, its name in the dialog, and its options by value
+const FONT_CHOICES: [(&str, &str, &[(&str, &str)]); 4] = [
+    (
+        "underline",
+        "Underline",
+        &[("none", "None"), ("sng", "Single"), ("dbl", "Double"), ("heavy", "Heavy"), ("dotted", "Dotted"), ("dash", "Dash"), ("wavy", "Wavy")],
+    ),
+    ("strike", "Strikethrough", &[("none", "None"), ("sng", "Single"), ("dbl", "Double")]),
+    ("baseline", "Baseline", &[("none", "None"), ("super", "Superscript"), ("sub", "Subscript")]),
+    ("caps", "Caps", &[("none", "None"), ("small", "Small caps"), ("all", "All caps")]),
+];
+
+/// Font…, then each field the command sets that the dialog does not already show, then OK
+fn font_dialog(app: &SlideApp, params: &Value, opened: &Value) -> Option<Vec<Step>> {
+    if !only(params, &["size", "bold", "italic", "underline", "strike", "baseline", "caps"]) {
+        return None;
+    }
+    let mut out = selecting(app, "format.fontDialog", params);
+    out.extend(home_unless(app, &[]));
+    out.push(Step::click(At::Named("Font…".to_owned(), Find::First)));
+    if let Some(size) = params.get("size").and_then(Value::as_f64).filter(|size| Some(*size) != opened["size"].as_f64()) {
+        typed_field(&mut out, At::Field("Size".to_owned(), Find::Lowest), &number(size), false);
+    }
+    for (key, name) in [("bold", "Bold"), ("italic", "Italic")] {
+        // A box that already shows the value is left as it is
+        if params.get(key).and_then(Value::as_bool).is_some_and(|want| Some(want) != opened[key].as_bool()) {
+            out.push(Step::click(At::Named(name.to_owned(), Find::Lowest)));
+        }
+    }
+    for (key, name, options) in FONT_CHOICES {
+        let Some(want) = params.get(key).and_then(Value::as_str).filter(|want| Some(*want) != opened[key].as_str()) else { continue };
+        let option = options.iter().find(|(value, _)| *value == want)?.1;
+        out.push(Step::click(At::Named(name.to_owned(), Find::Lowest)));
+        out.push(Step::click(At::Item(option.to_owned())));
+    }
+    out.push(Step::click(At::Named("OK".to_owned(), Find::Lowest)));
+    Some(out)
+}
+
+/// A shape or a text box: its button (and gallery item), its box dragged out, its text typed, Esc
+fn new_thing(app: &SlideApp, kind: Kind, params: &Value) -> Option<Vec<Step>> {
+    if !only(params, &["preset", "rect", "text"]) {
+        return None;
+    }
+    new_box(app, params)?;
+    let mut out = Vec::new();
+    if app.ui.tab != "Insert" {
+        out.push(Step::click(At::Tab("Insert")));
+    }
+    if kind == Kind::Shape {
+        let item = preset(params.get("preset")?.as_str()?)?;
+        out.push(Step::click(At::Named("Shapes".to_owned(), Find::First)));
+        out.push(Step::click(At::Item(item.to_owned())));
+    } else {
+        out.push(Step::click(At::Named("Text Box".to_owned(), Find::First)));
+    }
+    out.push(Step::new(At::NewBox, Do::Drag));
+    if let Some(text) = params.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
+        out.push(Step::new(At::Here, Do::Type(text.to_owned())));
+        out.push(Step::key(Key::Escape, Mods::default(), "Esc"));
+    }
+    Some(out)
+}
+
+fn typing(app: &SlideApp, params: &Value) -> Option<Vec<Step>> {
+    if !only(params, &["text"]) {
+        return None;
+    }
+    let editing = app.session.active().is_some_and(|state| state.selection.text.as_ref().is_some_and(|text| !text.notes));
+    let text = params.get("text")?.as_str()?;
+    (editing && !text.is_empty()).then(|| vec![Step::new(At::Caret, Do::Type(text.to_owned()))])
+}
+
+/// Where step `at` is on screen now: a control's box, or a point. `before` is where the step before it was.
+fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &Value) -> Option<Rect> {
+    let point = |at: Pos2| Rect::from_center_size(at, egui::Vec2::ZERO);
+    match at {
+        At::Tab(name) => find(ctx, name, Find::Tab),
+        At::Named(name, how) => find(ctx, name, *how),
+        At::Item(name) => find(ctx, name, Find::Near(before)),
+        At::Field(name, how) => field(ctx, name, *how),
+        At::Shape(id) => shape(app, *id).map(|rect| point(rect.center())),
+        At::Cell(id, row, col) => cell_centre(app, *id, *row, *col).map(point),
+        At::Thumb(index) => thumb(app, ctx, Some(*index)).map(|rect| point(rect.center())),
+        At::NewBox => new_box(app, params),
+        At::Caret => caret_now(app).map(point),
+        At::Here => None,
+    }
+}
+
+/// The text box named `name`: a text field before a label of the same name
+fn field(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
+    let host = WindowHost::of(ctx);
+    let tree = host.access_tree_view(ViewportId::ROOT)?;
+    let want = super::squash(name);
+    let screen = ctx.content_rect();
+    let mut found: Vec<Rect> = tree
+        .keys()
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(craft::ui::contract::Role::TEXT_INPUT))
+        .filter(|key| tree.name_of(*key).is_some_and(|named| super::squash(named) == want))
+        .filter_map(|key| tree.bounds_of(key))
+        .filter(|rect| rect.is_finite() && rect.is_positive() && screen.contains(rect.center()))
+        .collect();
+    if how == Find::Lowest {
+        found.sort_by(|a, b| b.top().total_cmp(&a.top()));
+    }
+    found.first().copied().or_else(|| find(ctx, name, how))
+}
+
+/// The caret of the text being edited, on screen
+fn caret_now(app: &SlideApp) -> Option<Pos2> {
+    let text = app.session.active()?.selection.text.clone()?;
+    super::caret(app, text.shape, text.cell, Some(text.caret))
+}
+
+/// The pointer's stops for the steps that have a place: a control it clicks, a point, a box it drags
+pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
+    let Some(live) = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.request.is_none()) else { return Vec::new() };
+    let mut before = None;
+    let mut out = Vec::new();
+    for step in &live.steps {
+        let found = place(app, ctx, &step.at, before.or(step.rect), &live.params);
+        let named = matches!(step.at, At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..));
+        let stop = match (&step.act, found) {
+            (_, None) if matches!(step.at, At::Here) => None,
+            (Do::Drag, Some(rect)) => Some(Stop::Box(rect.left_top(), rect.right_bottom())),
+            (Do::Type(_), Some(rect)) => Some(Stop::Hop(rect.center())),
+            (_, Some(rect)) if named => Some(Stop::Press(rect)),
+            (_, Some(rect)) => Some(Stop::Click(rect.center())),
+            (_, None) if named => Some(Stop::Later(name_of(&step.at))),
+            (_, None) => Some(Stop::Missing(name_of(&step.at))),
+        };
+        before = found.or(step.rect).or(before);
+        out.extend(stop);
+    }
+    out
+}
+
+fn name_of(at: &At) -> String {
+    match at {
+        At::Tab(name) => (*name).to_owned(),
+        At::Named(name, _) | At::Item(name) | At::Field(name, _) => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The keys the step being worked shows beside the pointer
+pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
+    let live = app.agent_live.as_ref()?;
+    let step = live.steps.iter().find(|step| !step.done)?;
+    match &step.act {
+        Do::Key(_, _, shown) => Some(Keys::brief(*shown)),
+        _ => None,
+    }
+}
+
+/// Does the next step when the pointer is on it; true when it gave the window input
+fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
+    // Where each step is now, so an item is found below the opener the pointer clicked
+    let mut before = None;
+    for step in &mut live.steps {
+        let found = place(app, ctx, &step.at, before.or(step.rect), &live.params);
+        if found.is_some() {
+            step.rect = found;
+        }
+        before = step.rect.or(before);
+    }
+    let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
+    let host = WindowHost::of(ctx);
+    let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
+    let given = match act {
+        Do::Click(mods) => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
+            host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
+            live.steps[i].done = true;
+            live.hold = true;
+        }),
+        Do::Drag => rect.and_then(|rect| drag(&host, ctx, live, i, rect, false)),
+        // Typing at the caret starts once the pointer is on it; typing in a field it clicked, at once
+        Do::Type(text) => (live.typed > 0 || rect.is_none_or(|rect| landed(ctx, rect.center()))).then(|| {
+            type_next(&host, live, i, &text);
+            pointer::pause(ctx);
+        }),
+        Do::Key(key, mods, _) => {
+            host.inject_key(ViewportId::ROOT, key, mods, false);
+            live.steps[i].done = true;
+            live.hold = true;
+            Some(())
+        }
+    };
+    given.is_some()
+}
+
+/// The drag of a new thing's box: pressed where the pointer lands on its corner, moved with the pointer, let go at the
+/// other corner (or where the pointer is, once its show is over)
+fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, rect: Rect, ending: bool) -> Option<()> {
+    let (from, to) = (rect.left_top(), rect.right_bottom());
+    if !live.pressed {
+        landed(ctx, from).then(|| {
+            host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::default(), true);
+            live.pressed = true;
+        })?;
+        return Some(());
+    }
+    let at = now_at(ctx).0.unwrap_or(to);
+    host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
+    if landed(ctx, to) || ending {
+        host.inject_release(ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
+        host.inject_click(ViewportId::ROOT, to, PointerButton::Primary, 0, Mods::default(), false);
+        live.pressed = false;
+        live.steps[i].done = true;
+    }
+    Some(())
+}
+
+/// Types the next character of a step's text: a new line is Enter
+fn type_next(host: &WindowHost, live: &mut Live, i: usize, text: &str) {
+    match text.chars().nth(live.typed) {
+        Some('\n') => host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false),
+        Some(c) => host.inject_text(ViewportId::ROOT, &c.to_string()),
+        None => {}
+    }
+    live.typed += 1;
+    if live.typed >= text.chars().count() {
+        live.typed = 0;
+        live.steps[i].done = true;
+    }
+}
+
+/// Takes a request the pointer has done its part of: a command done through the window is answered once the window's
+/// document is checked ([`finish`]); any other request comes back to be run as it is.
+pub(crate) fn claim(app: &mut SlideApp, request: ControlRequest) -> Option<ControlRequest> {
+    let Some((command, params)) = agent_command(&request) else { return Some(request) };
+    let ours = app.agent_live.as_ref().is_some_and(|live| live.request.is_none() && live.command == command && live.params == params);
+    if !ours {
+        let outcome = if matches!(command.as_str(), "show.next" | "show.previous") { "INPUT" } else { "NOROUTE" };
+        note(app, &command, outcome, "not acted out");
+        return Some(request);
+    }
+    let Some(mut live) = app.agent_live.take() else { return Some(request) };
+    if let Some(why) = live.noroute.take() {
+        let outcome = if matches!(command.as_str(), "show.next" | "show.previous") { "INPUT" } else { "NOROUTE" };
+        note(app, &command, outcome, &why);
+        return Some(request);
+    }
+    live.request = Some(request);
+    app.agent_live = Some(live);
+    None
+}
+
+/// The command and its values of an agent's request that runs one
+fn agent_command(request: &ControlRequest) -> Option<(String, Value)> {
+    if !matches!(request.method.as_str(), "engine.execute" | "command" | "ui.menu.invoke") {
+        return None;
+    }
+    let p = &request.params;
+    let command = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str)?;
+    Some((command.to_owned(), p.get("params").cloned().unwrap_or(Value::Null)))
+}
+
+fn note(app: &mut SlideApp, command: &str, outcome: &'static str, why: &str) {
+    log::info!("agent pointer {outcome} {command}: {why}");
+    app.agent_outcomes.push(Outcome { command: command.to_owned(), outcome, why: why.to_owned() });
+}
+
+/// How long the window may take to come to the result once every step is done, in seconds
+const SETTLE: f64 = 0.8;
+
+/// Finishes a command whose request the pointer handed over: the steps that need no more pointer (typing, a key, a
+/// drag let go), then the check, then the answer
+pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlChannel) {
+    let Some(mut live) = app.agent_live.take_if(|live| live.request.is_some()) else { return };
+    let host = WindowHost::of(ctx);
+    if !host.injected_idle() {
+        app.agent_live = Some(live);
+        return;
+    }
+    if let Some(i) = live.steps.iter().position(|step| !step.done) {
+        let gave = rest(ctx, &host, &mut live, i);
+        if gave {
+            app.hold_agent_scope();
+        }
+        app.agent_live = Some(live);
+        return;
+    }
+    let now = ctx.input(|input| input.time);
+    let since = *live.finished_at.get_or_insert(now);
+    let came = live.failed.is_none() && comes_to(app, &live);
+    if !came && live.failed.is_none() && now - since < SETTLE {
+        ctx.request_repaint();
+        app.agent_live = Some(live);
+        return;
+    }
+    let reply = if came { routed(app, &live) } else { fall_back(app, ctx, &live) };
+    if let Some(request) = live.request.take() {
+        let document = crate::control::document_id(app);
+        channel.settle(request, reply, document, settle_ms(ctx.global_style().animation_time));
+    }
+}
+
+/// A step left once the pointer's show is over: typed, pressed or let go where the pointer stands; a click the
+/// pointer never landed on fails the way
+fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
+    match live.steps[i].act.clone() {
+        Do::Type(text) => type_next(host, live, i, &text),
+        Do::Key(key, mods, _) => {
+            host.inject_key(ViewportId::ROOT, key, mods, false);
+            live.steps[i].done = true;
+        }
+        Do::Drag if live.pressed => {
+            let rect = live.steps[i].rect.unwrap_or(Rect::NOTHING);
+            let _ = drag(host, ctx, live, i, rect, true);
+        }
+        Do::Click(mods) => match live.steps[i].rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
+            Some(at) => {
+                host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
+                live.steps[i].done = true;
+            }
+            None => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
+        },
+        Do::Drag => live.failed = Some("the box was never dragged".to_owned()),
+    }
+    if live.failed.is_some() {
+        live.steps.iter_mut().for_each(|step| step.done = true);
+    }
+    live.failed.is_none()
+}
+
+/// Whether the window's document (or tab) is now what the command should make it
+fn comes_to(app: &SlideApp, live: &Live) -> bool {
+    if let Some(tab) = live.tab {
+        return app.ui.tab == tab;
+    }
+    let (Some(expected), Some(state)) = (&live.expected, app.session.active()) else { return false };
+    if state.selection.slide != expected.slide {
+        return false;
+    }
+    if state.doc == expected.doc {
+        return true;
+    }
+    match (serde_json::to_value(&*state.doc), serde_json::to_value(&*expected.doc)) {
+        (Ok(now), Ok(want)) => near(&now, &want),
+        _ => false,
+    }
+}
+
+/// The same values, but for positions and sizes a drag puts a hair off the command's (within 2 pt)
+fn near(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => x.as_f64().zip(y.as_f64()).is_some_and(|(x, y)| (x - y).abs() <= 2.0),
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| near(x, y)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(key, x)| y.get(key).is_some_and(|y| near(x, y))),
+        _ => a == b,
+    }
+}
+
+/// The window did it: the command's own values replace a drag's hair-off ones, and the agent gets the command's answer
+fn routed(app: &mut SlideApp, live: &Live) -> Reply {
+    note(app, &live.command, "ROUTED", "done through the window");
+    if live.tab.is_some() {
+        return Reply::from_result(app.run(&live.command, live.params.clone()));
+    }
+    let Some(expected) = &live.expected else { return Reply::from_result(Ok(Value::Null)) };
+    if let Some(state) = app.session.active_mut()
+        && state.doc != expected.doc
+    {
+        state.doc = expected.doc.clone();
+    }
+    Reply::from_result(Ok(expected.reply.clone()))
+}
+
+/// The way went wrong: what it did is taken back, what it opened is closed, and the command runs as it is
+fn fall_back(app: &mut SlideApp, ctx: &Context, live: &Live) -> Reply {
+    let why = live.failed.clone().unwrap_or_else(|| "the window came to another result".to_owned());
+    note(app, &live.command, "MISMATCH", &why);
+    craft::ui::runtime::overlay::close_popups(ctx);
+    if crate::dialogs::top_dialog(ctx).is_some() {
+        crate::dialogs::close_top(ctx);
+    }
+    if live.pressed {
+        WindowHost::of(ctx).inject_release(ViewportId::ROOT, None, Released::All);
+    }
+    if let (Some(expected), Some(state)) = (&live.expected, app.session.active_mut()) {
+        *state = expected.before.clone();
+    }
+    let roots = app.control_roots.clone();
+    let (command, params) = (live.command.clone(), live.params.clone());
+    Reply::from_result(deckcraft_engine::file_access::confine(roots.as_ref(), || app.run(&command, params)))
+}

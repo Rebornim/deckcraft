@@ -157,6 +157,11 @@ pub struct SlideApp {
     /// The agents link while the ArtCraft Launcher's switch may let agents in ([`SlideApp::with_agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     agents: Option<Box<agents::Agents>>,
+    /// The agent's command being done through the window, and what became of each ([`agent_aim`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_live: Option<Box<agent_aim::Live>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_outcomes: Vec<agent_aim::Outcome>,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,
     palette_open: bool,
