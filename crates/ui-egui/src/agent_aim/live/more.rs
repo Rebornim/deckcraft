@@ -1503,6 +1503,8 @@ fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "table.merge" | "table.selectCells" => {
             let (from, to) = (cell(p, "from")?, cell(p, "to")?);
             pick(&mut out);
+            // The caret goes in the first cell, so the drag from it takes cells and does not move the table
+            out.push(Step::click(At::Cell(id, from.0, from.1)));
             out.push(Step::drag(At::Cell(id, from.0, from.1), At::Cell(id, to.0, to.1)));
             if command == "table.merge" {
                 out.extend(tab(app, "Layout"));
