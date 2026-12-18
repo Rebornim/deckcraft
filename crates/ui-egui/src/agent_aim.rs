@@ -819,8 +819,13 @@ fn named(params: &Value) -> Vec<ShapeId> {
     one.chain(many).filter_map(|id| u32::try_from(id).ok()).map(ShapeId).collect()
 }
 
+/// The selected shapes, or the shape whose text has the caret: clicking it again would take the caret out
 fn selected(app: &SlideApp) -> Vec<ShapeId> {
-    app.session.active().map(|state| state.selection.shapes.clone()).unwrap_or_default()
+    let Some(state) = app.session.active() else { return Vec::new() };
+    match &state.selection.text {
+        Some(text) if !text.notes && (state.selection.shapes.is_empty() || state.selection.shapes == [text.shape]) => vec![text.shape],
+        _ => state.selection.shapes.clone(),
+    }
 }
 
 /// The ribbon tab that holds each command's button, from the ribbon's own files (`ribbon/*.rs`): the first tab when
