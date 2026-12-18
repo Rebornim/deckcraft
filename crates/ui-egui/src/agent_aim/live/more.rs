@@ -358,7 +358,7 @@ fn text(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             Plan::doc(vec![step])
         }
         "text.selectWord" | "text.selectParagraph" if editing(app) => {
-            let place = at().map_or(At::Caret, |(para, at)| At::TextAt(para, at));
+            let place = at().map_or(At::Caret, |(para, at)| At::InText(para, at));
             Plan::doc(vec![Step::new(place, if command == "text.selectWord" { Do::Double } else { Do::Triple })])
         }
         "text.edit" => {
@@ -1305,7 +1305,7 @@ fn by_hand(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         if !moved && !sized {
             out.extend(select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Shape(_))));
         }
-        out.push(Step::drag(At::Knob(id), At::KnobAt(id, rot)));
+        out.push(Step::drag(At::Knob(id), At::KnobTurned(id, rot)));
     }
     Plan::doc(out).map(Plan::lenient)
 }
@@ -1497,42 +1497,8 @@ fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click(shown));
         }
         "table.borders" => {
-            let which = [
-                ("none", "No Border"),
-                ("all", "All Borders"),
-                ("outside", "Outside Borders"),
-                ("inside", "Inside Borders"),
-                ("top", "Top Border"),
-                ("bottom", "Bottom Border"),
-                ("left", "Left Border"),
-                ("right", "Right Border"),
-                ("insideH", "Inside Horizontal Border"),
-                ("insideV", "Inside Vertical Border"),
-            ];
-            let shown = which.iter().find(|(id, _)| Some(*id) == p.get("which").and_then(Value::as_str))?.1;
-            if !only(p, &["which", "color", "width"]) {
-                return None;
-            }
             pick(&mut out);
-            out.extend(tab(app, "Table Design"));
-            // The pen first, then the border it draws
-            if p.get("color").is_some() {
-                out.extend([click("Borders"), item("Pen Color")]);
-                let color = hex(p)?;
-                let standard =
-                    craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
-                match standard {
-                    Some((_, name)) => out.push(item(*name)),
-                    None => typed_field(&mut out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
-                }
-            }
-            if let Some(width) = p.get("width").and_then(Value::as_f64) {
-                if ![0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
-                    return None;
-                }
-                out.extend([click("Borders"), item("Pen Weight"), item(format!("{width} pt"))]);
-            }
-            out.extend([click("Borders"), item(shown)]);
+            borders(app, &mut out, p)?;
         }
         "table.drawLine" => {
             let (from, to) = (p.get("from")?.as_array()?, p.get("to")?.as_array()?);
@@ -1552,31 +1518,78 @@ fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click("Table Eraser"));
         }
         "table.columnWidth" | "table.rowHeight" if p.get("keepTotal").is_none() => {
-            let x = xfrm(app, id)?;
-            let table = match &state.shape(id)?.kind {
-                deckcraft_model::ShapeKind::Table(table) => table.clone(),
-                _ => return None,
-            };
             pick(&mut out);
-            if command == "table.columnWidth" {
-                let col = p.get("col")?.as_u64()? as usize;
-                let left: f64 = table.cols.iter().take(col + 1).sum();
-                let width = p.get("width")?.as_f64()?;
-                let edge = x.x + left;
-                let y = x.y + table.rows.first()?.height / 2.0;
-                out.push(Step::drag(At::SlidePoint(edge, y), At::SlidePoint(edge + width - table.cols.get(col)?, y)));
-            } else {
-                let row = p.get("row")?.as_u64()? as usize;
-                let top: f64 = table.rows.iter().take(row + 1).map(|row| row.height).sum();
-                let height = p.get("height")?.as_f64()?;
-                let edge = x.y + top;
-                let x_at = x.x + table.cols.first()? / 2.0;
-                out.push(Step::drag(At::SlidePoint(x_at, edge), At::SlidePoint(x_at, edge + height - table.rows.get(row)?.height)));
-            }
+            table_border_drag(app, &mut out, command, p, id)?;
         }
         _ => return None,
     }
     Plan::doc(out).map(Plan::lenient)
+}
+
+/// Borders: the pen's colour and weight first, from the Borders menu, then the border it draws
+fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let which = [
+        ("none", "No Border"),
+        ("all", "All Borders"),
+        ("outside", "Outside Borders"),
+        ("inside", "Inside Borders"),
+        ("top", "Top Border"),
+        ("bottom", "Bottom Border"),
+        ("left", "Left Border"),
+        ("right", "Right Border"),
+        ("insideH", "Inside Horizontal Border"),
+        ("insideV", "Inside Vertical Border"),
+    ];
+    let shown = which.iter().find(|(id, _)| Some(*id) == p.get("which").and_then(Value::as_str))?.1;
+    if !only(p, &["which", "color", "width"]) {
+        return None;
+    }
+    out.extend(tab(app, "Table Design"));
+    // The pen first, then the border it draws
+    if p.get("color").is_some() {
+        out.extend([click("Borders"), item("Pen Color")]);
+        let color = hex(p)?;
+        let standard =
+            craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
+        match standard {
+            Some((_, name)) => out.push(item(*name)),
+            None => typed_field(out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+        }
+    }
+    if let Some(width) = p.get("width").and_then(Value::as_f64) {
+        if ![0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
+            return None;
+        }
+        out.extend([click("Borders"), item("Pen Weight"), item(format!("{width} pt"))]);
+    }
+    out.extend([click("Borders"), item(shown)]);
+    Some(())
+}
+
+/// A column's right border or a row's bottom border dragged to the size
+fn table_border_drag(app: &SlideApp, out: &mut Vec<Step>, command: &str, p: &Value, id: ShapeId) -> Option<()> {
+    let state = app.session.active()?;
+    let x = xfrm(app, id)?;
+    let table = match &state.shape(id)?.kind {
+        deckcraft_model::ShapeKind::Table(table) => table.clone(),
+        _ => return None,
+    };
+    if command == "table.columnWidth" {
+        let col = p.get("col")?.as_u64()? as usize;
+        let left: f64 = table.cols.iter().take(col + 1).sum();
+        let width = p.get("width")?.as_f64()?;
+        let edge = x.x + left;
+        let y = x.y + table.rows.first()?.height / 2.0;
+        out.push(Step::drag(At::SlidePoint(edge, y), At::SlidePoint(edge + width - table.cols.get(col)?, y)));
+    } else {
+        let row = p.get("row")?.as_u64()? as usize;
+        let top: f64 = table.rows.iter().take(row + 1).map(|row| row.height).sum();
+        let height = p.get("height")?.as_f64()?;
+        let edge = x.y + top;
+        let x_at = x.x + table.cols.first()? / 2.0;
+        out.push(Step::drag(At::SlidePoint(x_at, edge), At::SlidePoint(x_at, edge + height - table.rows.get(row)?.height)));
+    }
+    Some(())
 }
 
 fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
@@ -1971,19 +1984,19 @@ fn guides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             ]);
             let middle = if vertical { size.width / 2.0 } else { size.height / 2.0 };
             if let Some(pos) = p.get("pos").and_then(Value::as_f64).filter(|pos| (pos - middle).abs() > 0.01) {
-                out.push(Step::drag(At::Guide(state.doc.guides.len()), At::GuideAt(state.doc.guides.len(), pos)));
+                out.push(Step::drag(At::Guide(state.doc.guides.len()), At::GuideMoved(state.doc.guides.len(), pos)));
             }
         }
         "guide.move" => {
             let index = p.get("index")?.as_u64()? as usize;
             state.doc.guides.get(index)?;
-            out.push(Step::drag(At::Guide(index), At::GuideAt(index, p.get("pos")?.as_f64()?)));
+            out.push(Step::drag(At::Guide(index), At::GuideMoved(index, p.get("pos")?.as_f64()?)));
         }
         "guide.delete" => {
             let index = p.get("index")?.as_u64()? as usize;
             state.doc.guides.get(index)?;
             // Dragged off the slide past its top or left side
-            out.push(Step::drag(At::Guide(index), At::GuideAt(index, -60.0)));
+            out.push(Step::drag(At::Guide(index), At::GuideMoved(index, -60.0)));
         }
         _ => return None,
     }
@@ -1999,7 +2012,7 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
         At::SlidePoint(x, y) => slide_point(*x, *y),
         At::Handle(id, k) => handle(app, *id, *k).map(point),
         At::Knob(id) => knob(app, *id, None).map(point),
-        At::KnobAt(id, deg) => knob(app, *id, Some(*deg)).map(point),
+        At::KnobTurned(id, deg) => knob(app, *id, Some(*deg)).map(point),
         At::Vertex(id, index) => {
             let shape = state.shape(*id)?;
             let vertices = deckcraft_engine::cmd::points::slide_vertices(&state.doc, &state.selection, shape);
@@ -2016,14 +2029,14 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             }
             slide_point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
         }
-        At::Guide(index) | At::GuideAt(index, _) => {
+        At::Guide(index) | At::GuideMoved(index, _) => {
             let size = state.doc.slide_size;
             let guide = state.doc.guides.get(*index).copied().or_else(|| {
                 // A guide just added sits in the middle until it is drawn
                 matches!(at, At::Guide(_)).then_some(deckcraft_model::DrawGuide { vertical: true, pos: size.width / 2.0 })
             })?;
             let pos = match at {
-                At::GuideAt(_, pos) => *pos,
+                At::GuideMoved(_, pos) => *pos,
                 _ => guide.pos,
             };
             // Taken near the slide's edge, where shapes are least
@@ -2064,7 +2077,7 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
         At::InPane(name, nth) => in_pane(ctx, name, *nth),
         At::Nth(name, nth) => nth_named(ctx, name, *nth, None),
         At::DialogField => dialog_field(ctx),
-        At::TextAt(para, at) => {
+        At::InText(para, at) => {
             let text = state.selection.text.clone()?;
             super::super::caret(app, text.shape, text.cell, Some((*para, *at))).map(|at| point(at + Vec2::new(2.0, 0.0)))
         }

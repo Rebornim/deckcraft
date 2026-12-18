@@ -164,11 +164,11 @@ enum At {
     /// A shape's box moved by a drag: its centre once it is at `[x, y]` (slide points, top left)
     MovedTo(ShapeId, f64, f64),
     /// Where the rotation knob is once the shape is turned to these degrees
-    KnobAt(ShapeId, f64),
+    KnobTurned(ShapeId, f64),
     /// The middle of a freeform's straight segment that ends at this vertex
     Segment(ShapeId, usize),
     /// Where a drawing guide is once it is at this place (slide points)
-    GuideAt(usize, f64),
+    GuideMoved(usize, f64),
     /// The upper (false) or lower half of a slide's thumbnail
     ThumbHalf(usize, bool),
     /// A place on the selected shape
@@ -182,7 +182,7 @@ enum At {
     /// A check box by its name
     Check(String),
     /// The edited text's place `[paragraph, character]`
-    TextAt(usize, usize),
+    InText(usize, usize),
 }
 
 /// What a step does there
@@ -779,15 +779,15 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         | At::Placeholder(_)
         | At::Noted(_)
         | At::MovedTo(..)
-        | At::KnobAt(..)
+        | At::KnobTurned(..)
         | At::Segment(..)
-        | At::GuideAt(..)
+        | At::GuideMoved(..)
         | At::ThumbHalf(..)
         | At::Sel(_)
         | At::InPane(..)
         | At::Nth(..)
         | At::DialogField
-        | At::TextAt(..) => more::place(app, ctx, at),
+        | At::InText(..) => more::place(app, ctx, at),
         At::Check(name) => field(ctx, name, Find::First, craft::ui::contract::Role::CHECK_BOX),
     }
 }
