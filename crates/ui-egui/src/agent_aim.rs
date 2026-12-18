@@ -504,6 +504,10 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
     if how == Find::Lowest {
         found.sort_by(|a, b| b.0.top().total_cmp(&a.0.top()));
     }
+    if matches!(how, Find::First | Find::Near(_)) {
+        // The item itself, not a row or a panel that carries its name too
+        found.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.area().total_cmp(&b.0.area())));
+    }
     found.iter().find(|(.., click)| *click).or(found.first()).map(|(rect, ..)| *rect)
 }
 
