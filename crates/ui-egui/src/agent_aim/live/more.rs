@@ -1018,6 +1018,18 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         }
         "shape.line" if only(p, &["color", "none", "width", "dash"]) => line(app, &mut out, p)?,
         "shape.effects" => effects(app, &mut out, p)?,
+        // To the back or the front of the slide's order: the Arrange menu's ends
+        "arrange.reorder" if only(p, &["index"]) => {
+            let index = p.get("index")?.as_u64()? as usize;
+            let last = app.session.active()?.current_slide()?.shapes.len().checked_sub(1)?;
+            let entry = match index {
+                0 => "Send to Back",
+                at if at >= last => "Bring to Front",
+                _ => return None,
+            };
+            out.extend(home_unless(app, &[]));
+            out.extend([Step::click(At::Named("Arrange".to_owned(), Find::First)), item(entry)]);
+        }
         "shape.quickStyle" if only(p, &["index"]) => {
             out.extend(tab(app, "Shape Format"));
             out.extend([click("Quick Styles"), item(format!("Quick Style {}", p.get("index")?.as_u64()? + 1))]);
