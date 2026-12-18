@@ -28,6 +28,15 @@ fn err(error: impl std::fmt::Display) -> Reply {
     Reply::from_result(Err(error.to_string()))
 }
 
+/// The key that moves a running show for the show commands an agent runs: Next and Previous
+fn show_key(id: &str) -> Option<craft::keymap::Key> {
+    match id {
+        "show.next" => Some(craft::keymap::Key::Right),
+        "show.previous" => Some(craft::keymap::Key::Left),
+        _ => None,
+    }
+}
+
 fn wrap(result: Result<Value, String>) -> Reply {
     Reply::from_result(result)
 }
@@ -100,6 +109,15 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+            // The show's own steps are its keys, pressed in the show as a person would
+            if let Some(key) = show_key(id) {
+                if app.show.is_none() {
+                    return err(format!("`{id}` needs a running slide show"));
+                }
+                host.inject_key(egui::ViewportId::ROOT, key, craft::keymap::Mods::default(), false);
+                app.note_injected(ctx);
+                return Reply::AfterInput;
+            }
             wrap(app.run(id, params))
         }
         "engine.commands" => ok(all_commands(app)),

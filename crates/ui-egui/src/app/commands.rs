@@ -98,10 +98,19 @@ impl SlideApp {
                 self.ui.handout_per_page = n as u8;
                 return Ok(json!({"n": n}));
             }
-            "view.normal" => self.ui.view = ViewMode::Normal,
-            "view.outline" => self.ui.view = ViewMode::Outline,
-            "view.sorter" => self.ui.view = ViewMode::Sorter,
-            "view.notesPage" => self.ui.view = ViewMode::NotesPage,
+            "view.normal" | "view.outline" | "view.sorter" | "view.notesPage" => {
+                // Reading view is a show in the window: another view leaves it, as its status bar buttons do
+                if self.show.as_ref().is_some_and(|show| show.reading) {
+                    self.show = None;
+                    self.media.stop_owned(media::Owner::Show);
+                }
+                self.ui.view = match id {
+                    "view.outline" => ViewMode::Outline,
+                    "view.sorter" => ViewMode::Sorter,
+                    "view.notesPage" => ViewMode::NotesPage,
+                    _ => ViewMode::Normal,
+                };
+            }
             "view.reading" => self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true),
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),

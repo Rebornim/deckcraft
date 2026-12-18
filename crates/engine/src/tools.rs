@@ -71,12 +71,27 @@ pub enum ToolKind {
         preset: String,
     },
     TextBox,
-    /// Ink: pen (`pen`, `highlighter`) or `eraser`.
+    /// Ink: pen (`pen`, `highlighter`) or `eraser`. Each value left out is the Draw tab's first pen's.
     Ink {
+        #[serde(default = "default_ink_mode")]
         mode: String,
+        #[serde(default = "default_ink_color")]
         color: deckcraft_color::Rgba,
+        #[serde(default = "default_ink_width")]
         width: f64,
     },
+}
+
+fn default_ink_mode() -> String {
+    "pen".into()
+}
+
+fn default_ink_color() -> deckcraft_color::Rgba {
+    deckcraft_color::Rgba::rgb(20, 20, 20)
+}
+
+fn default_ink_width() -> f64 {
+    1.5
 }
 
 /// What a point hits.

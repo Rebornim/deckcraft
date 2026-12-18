@@ -100,11 +100,112 @@ fn bulk_calls(stars: &[u64]) -> Vec<(&'static str, serde_json::Value)> {
     calls
 }
 
+/// The shapes the round-5 scenes work on
+struct Dc5 {
+    a: u64,
+    b: u64,
+    c: u64,
+    table: u64,
+    art: u64,
+    chart: u64,
+}
+
+/// The round-5 scenes' deck: two boxes, a text box and a table on the first slide, a diagram and a chart on the
+/// second, a title to find on the third
+fn dc5_deck(app: &mut SlideApp) -> Dc5 {
+    let mut run = |command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
+    let id = |value: serde_json::Value| value["id"].as_u64().unwrap_or(0);
+    run("slide.layout", json!({"layout": "blank"}));
+    let a = id(run("shape.insert", json!({"preset": "rect", "rect": [80.0, 70.0, 160.0, 100.0]})));
+    let b = id(run("shape.insert", json!({"preset": "rect", "rect": [200.0, 120.0, 160.0, 100.0]})));
+    let c = id(run("insert.textBox", json!({"rect": [560.0, 80.0, 300.0, 60.0], "text": "Harbour lights"})));
+    let table = id(run("insert.table", json!({"rows": 3, "cols": 3, "rect": [80.0, 260.0, 420.0, 150.0]})));
+    run("slide.new", json!({"layout": "blank"}));
+    let art = id(run("insert.smartArt", json!({"kind": "cycle"})));
+    let chart = id(run("insert.chart", json!({"type": "column", "rect": [560.0, 250.0, 300.0, 200.0]})));
+    run("slide.new", json!({"layout": "title"}));
+    let title = app
+        .session
+        .active()
+        .and_then(|state| state.doc.slides.get(state.selection.slide)?.shapes.iter().find(|shape| shape.ph.is_some()).map(|shape| shape.id.0));
+    let mut run = |command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
+    if let Some(title) = title {
+        run("text.set", json!({"id": title, "text": "Tide charts"}));
+    }
+    run("slide.go", json!({"index": 0}));
+    run("edit.select", json!({"ids": [table]}));
+    run("view.tab", json!({"tab": "Home"}));
+    Dc5 { a, b, c, table, art, chart }
+}
+
+/// The round-5 scenes: the steps the bulk-3 test found wrong, in the order of its report
+fn dc5_calls(d: &Dc5) -> Vec<(&'static str, serde_json::Value)> {
+    let Dc5 { a, b, c, table, art, chart } = *d;
+    vec![
+        ("tool.set", json!({"kind": "ink"})),
+        ("tool.set", json!({"kind": "select"})),
+        ("table.insertRowBelow", json!({"id": table, "row": 1})),
+        ("table.insertColumnRight", json!({"id": table, "col": 0})),
+        ("table.deleteRow", json!({"id": table, "row": 3})),
+        ("table.deleteColumn", json!({"id": table, "col": 1})),
+        ("table.merge", json!({"id": table, "from": [0, 0], "to": [0, 1]})),
+        ("table.cellAlign", json!({"id": table, "anchor": "middle"})),
+        ("table.borders", json!({"id": table, "which": "all"})),
+        ("table.options", json!({"id": table, "bandedRows": false})),
+        ("table.drawLine", json!({"id": table, "from": [300.0, 300.0], "to": [300.0, 400.0]})),
+        ("table.eraseLine", json!({"id": table, "at": [300.0, 350.0]})),
+        ("shape.fill", json!({"id": a, "color": "#1971C2"})),
+        ("shape.lock", json!({"ids": [b]})),
+        ("shape.lock", json!({"ids": [b]})),
+        ("shape.visible", json!({"ids": [b], "visible": false})),
+        ("shape.visible", json!({"ids": [b], "visible": true})),
+        ("shape.rename", json!({"id": b, "name": "Badge"})),
+        ("view.pane", json!({"pane": null})),
+        ("shape.change", json!({"id": a, "preset": "ellipse"})),
+        ("edit.select", json!({"ids": [a, b]})),
+        ("shape.merge", json!({"op": "union"})),
+        ("edit.copy", json!({})),
+        ("edit.pasteSpecial", json!({"as": "picture"})),
+        ("edit.select", json!({"ids": [c]})),
+        ("format.fontDialog", json!({"size": 28.0, "bold": true})),
+        ("format.paragraphDialog", json!({"spaceBefore": 6.0})),
+        ("format.spacing", json!({"pt": 3.0})),
+        ("slide.new", json!({"layout": "titleOnly", "title": "Harbour"})),
+        ("slide.layout", json!({"layout": "title"})),
+        ("section.add", json!({"name": "Intro"})),
+        ("design.background", json!({"style": 3})),
+        ("design.hideBackgroundGraphics", json!({"hide": true})),
+        ("design.hideBackgroundGraphics", json!({"hide": false})),
+        ("view.pane", json!({"pane": null})),
+        ("transition.set", json!({"kind": "push"})),
+        ("transition.options", json!({"option": "u"})),
+        ("slide.go", json!({"index": 1})),
+        ("smartArt.addNode", json!({"id": art, "text": "Fourth"})),
+        ("smartArt.layout", json!({"id": art, "kind": "process"})),
+        ("smartArt.colors", json!({"id": art, "colors": "colorful"})),
+        ("smartArt.style", json!({"id": art, "style": "intense"})),
+        ("chart.type", json!({"id": chart, "type": "Pie"})),
+        ("text.replace", json!({"text": "Tide", "with": "Wave"})),
+        ("slide.fromOutline", json!({"text": "Alpha\nBeta"})),
+        ("view.ruler", json!({})),
+        ("view.collapseRibbon", json!({})),
+        ("view.collapseRibbon", json!({})),
+        ("view.reading", json!({})),
+        ("view.normal", json!({})),
+        ("show.start", json!({})),
+        ("show.next", json!({})),
+        ("show.end", json!({})),
+    ]
+}
+
 fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).expect("output folder"));
     let bulk = std::env::args().nth(2).as_deref() == Some("bulk");
+    let dc5 = std::env::args().nth(2).as_deref() == Some("dc5");
     let stars = Arc::new(std::sync::Mutex::new(Vec::new()));
     let made = stars.clone();
+    let scene = Arc::new(std::sync::Mutex::new(None));
+    let built = scene.clone();
     std::fs::create_dir_all(&out).unwrap();
     let dir = out.join("settings");
     let _ = std::fs::remove_dir_all(&dir);
@@ -136,6 +237,9 @@ fn main() {
             app.session.execute("file.new", &json!({})).ok();
             if bulk {
                 *made.lock().unwrap() = bulk_deck(&mut app);
+            }
+            if dc5 {
+                *built.lock().unwrap() = Some(dc5_deck(&mut app));
             }
             Window(app)
         });
@@ -206,11 +310,17 @@ fn main() {
         // The error, where the pointer is
         ("shape.fill", json!({"id": 999_999, "color": "#ffffff"})),
     ];
-    let calls = if bulk { bulk_calls(&stars.lock().unwrap()) } else { old };
+    let calls = match scene.lock().unwrap().as_ref() {
+        Some(scene) => dc5_calls(scene),
+        None if bulk => bulk_calls(&stars.lock().unwrap()),
+        None => old,
+    };
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
     let every = if bulk { 1 } else { 2 };
+    // Each change to the deck, with where the pointer is as it lands: a change before the pointer's click shows here
+    let mut doc = None;
     let save = |frame: usize| {
         if frame.is_multiple_of(every) {
             let picture = cell.borrow_mut().render().unwrap();
@@ -229,6 +339,12 @@ fn main() {
                 let (at, changed) = pointer::now_at(&cell.borrow().ctx);
                 println!("   pointer {at:?} last changed {changed:?}");
             }
+            let now = cell.borrow().state().0.session.active().map(|state| Arc::as_ptr(&state.doc) as usize);
+            if doc.is_some() && now != doc {
+                let (at, _) = pointer::now_at(&cell.borrow().ctx);
+                println!("CHANGE f{frame:04} pointer {at:?}");
+            }
+            doc = now;
             save(frame);
             frame += 1;
         },

@@ -420,3 +420,12 @@ pub(crate) fn top_dialog(ctx: &Context) -> Option<DialogId> {
 pub(crate) fn open_keys(ctx: &Context) -> Vec<String> {
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.open_dialogs().into_iter().filter_map(|dialog| dialog.key).collect())
 }
+
+/// Closes the main window's top hosted dialog, as its Cancel would.
+pub(crate) fn close_top(ctx: &Context) {
+    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
+        if let Some(id) = host.stack().top() {
+            host.close_by_id(id);
+        }
+    });
+}
