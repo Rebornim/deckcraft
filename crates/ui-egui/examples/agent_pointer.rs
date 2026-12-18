@@ -624,6 +624,9 @@ fn main() {
     let dc6 = std::env::args().nth(2).as_deref() == Some("dc6");
     // The bulk-6 tester's 328-step tour, with its commands and values
     let tour = std::env::args().nth(2).as_deref() == Some("tour");
+    // A part of the tour, `from` to `to` (1-based): the steps before it are run on the deck at once, as it is built
+    let part = |n: usize, all: usize| std::env::args().nth(n).and_then(|at| at.parse::<usize>().ok()).unwrap_or(all);
+    let (from, to) = (part(3, 1).max(1), part(4, tour_calls().len()));
     let scene6 = Arc::new(std::sync::Mutex::new(None));
     let built6 = scene6.clone();
     let stars = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -667,6 +670,12 @@ fn main() {
             }
             if dc6 {
                 *built6.lock().unwrap() = Some(dc6_deck(&mut app));
+            }
+            if tour {
+                // Steps that name a shape the window made before are left out: the part's own steps name only its own
+                for (command, params) in tour_calls().into_iter().take(from - 1) {
+                    let _ = app.session.execute(command.split('=').next().unwrap_or(command), &params);
+                }
             }
             Window(app)
         });
@@ -741,7 +750,7 @@ fn main() {
         (Some(scene), _) => dc5_calls(scene),
         (_, Some(scene)) => dc6_calls(scene),
         _ if bulk => bulk_calls(&stars.lock().unwrap()),
-        _ if tour => tour_calls(),
+        _ if tour => tour_calls().into_iter().take(to).skip(from - 1).collect(),
         _ => old,
     };
     // An agent's pace: the next command a moment after the answer (live, about two seconds from command to command)
