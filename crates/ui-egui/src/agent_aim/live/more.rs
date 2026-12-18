@@ -319,18 +319,18 @@ fn edit(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
 
 /// The keys that move the caret, and the same keys with Shift
 const CARET: [(&str, Key, bool, &str, &str); 12] = [
-    ("left", Key::ArrowLeft, false, "←", "Shift+←"),
-    ("right", Key::ArrowRight, false, "→", "Shift+→"),
-    ("up", Key::ArrowUp, false, "↑", "Shift+↑"),
-    ("down", Key::ArrowDown, false, "↓", "Shift+↓"),
-    ("wordLeft", Key::ArrowLeft, true, "Ctrl+←", "Ctrl+Shift+←"),
-    ("wordRight", Key::ArrowRight, true, "Ctrl+→", "Ctrl+Shift+→"),
+    ("left", Key::Left, false, "←", "Shift+←"),
+    ("right", Key::Right, false, "→", "Shift+→"),
+    ("up", Key::Up, false, "↑", "Shift+↑"),
+    ("down", Key::Down, false, "↓", "Shift+↓"),
+    ("wordLeft", Key::Left, true, "Ctrl+←", "Ctrl+Shift+←"),
+    ("wordRight", Key::Right, true, "Ctrl+→", "Ctrl+Shift+→"),
     ("lineStart", Key::Home, false, "Home", "Shift+Home"),
     ("lineEnd", Key::End, false, "End", "Shift+End"),
     ("start", Key::Home, true, "Ctrl+Home", "Ctrl+Shift+Home"),
     ("end", Key::End, true, "Ctrl+End", "Ctrl+Shift+End"),
-    ("paraUp", Key::ArrowUp, true, "Ctrl+↑", "Ctrl+Shift+↑"),
-    ("paraDown", Key::ArrowDown, true, "Ctrl+↓", "Ctrl+Shift+↓"),
+    ("paraUp", Key::Up, true, "Ctrl+↑", "Ctrl+Shift+↑"),
+    ("paraDown", Key::Down, true, "Ctrl+↓", "Ctrl+Shift+↓"),
 ];
 
 fn text(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
@@ -449,8 +449,8 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             if let Some(show) = app.show.as_ref() {
                 let at = show.state.slide;
                 let (step, to) = match command {
-                    "slide.next" => (key(Key::ArrowRight, "→"), (at + 1).min(count - 1)),
-                    "slide.previous" => (key(Key::ArrowLeft, "←"), at.saturating_sub(1)),
+                    "slide.next" => (key(Key::Right, "→"), (at + 1).min(count - 1)),
+                    "slide.previous" => (key(Key::Left, "←"), at.saturating_sub(1)),
                     "slide.first" => (key(Key::Home, "Home"), 0),
                     _ => (key(Key::End, "End"), count - 1),
                 };
@@ -1193,7 +1193,7 @@ fn nudge(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
     if let [id] = named(p).as_slice() {
         *out = select_one(app, *id);
     }
-    for (d, plus, minus) in [(dx, (Key::ArrowRight, "→"), (Key::ArrowLeft, "←")), (dy, (Key::ArrowDown, "↓"), (Key::ArrowUp, "↑"))] {
+    for (d, plus, minus) in [(dx, (Key::Right, "→"), (Key::Left, "←")), (dy, (Key::Down, "↓"), (Key::Up, "↑"))] {
         let (k, shown) = if d > 0.0 { plus } else { minus };
         out.extend((0..presses(d).unsigned_abs()).map(|_| key(k, shown)));
     }
