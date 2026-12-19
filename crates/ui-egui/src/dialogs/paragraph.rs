@@ -7,7 +7,26 @@ use crate::SlideApp;
 
 /// Opens the paragraph format supplied by the engine, whose lengths are points.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
-    Ok(Some(reopen(app, ctx, host, format_of(params))))
+    let format = format_of(params);
+    app.dialogs.paragraph_began = params_of(&format).ok();
+    Ok(Some(reopen(app, ctx, host, format)))
+}
+
+/// The values of `params` that differ from those the dialog began with; a length goes with its kind, and an indent's
+/// size with its kind, when either of them changed
+fn changed(params: Value, began: Option<&Value>) -> Value {
+    let (Value::Object(now), Some(Value::Object(began))) = (&params, began) else { return params };
+    let pairs = [("special", "specialBy"), ("spaceBefore", "spaceBeforeKind"), ("spaceAfter", "spaceAfterKind"), ("lineSpacing", "lineSpacingPt")];
+    let differs = |key: &str| now.get(key) != began.get(key);
+    let out: serde_json::Map<String, Value> = now
+        .iter()
+        .filter(|(key, _)| {
+            let partner = pairs.iter().find_map(|(a, b)| (key.as_str() == *a).then_some(*b).or_else(|| (key.as_str() == *b).then_some(*a)));
+            differs(key) || partner.is_some_and(differs)
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    Value::Object(out)
 }
 
 /// Restores an unapplied paragraph draft after the Tabs dialog finishes.
@@ -22,7 +41,11 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     let result = if answer.open_tabs {
         super::tabs::open_from_paragraph(app, ctx, host, answer.format).map(|_| ())
     } else {
-        params_of(&answer.format).and_then(|params| app.run("format.paragraphDialog", params).map(|_| ()))
+        params_of(&answer.format).and_then(|params| {
+            let params = changed(params, app.dialogs.paragraph_began.as_ref());
+            // Nothing changed: OK only closes the dialog
+            if params.as_object().is_some_and(serde_json::Map::is_empty) { Ok(()) } else { app.run("format.paragraphDialog", params).map(|_| ()) }
+        })
     };
     if let Some(dialog) = host.get_mut::<ParagraphDialog>() {
         dialog.answer_ok(result.map_err(Into::into));

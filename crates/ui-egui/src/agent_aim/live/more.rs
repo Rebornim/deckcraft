@@ -96,6 +96,7 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
         "transition.set" => has("option") || has("duration"),
         "edit.select" | "shape.fill" | "shape.line" | "table.borders" => true,
         "arrange.align" | "arrange.distribute" => has("to"),
+        "format.columns" => has("count") && params.get("spacing").and_then(Value::as_f64) != Some(18.0),
         _ => false,
     }
 }
@@ -857,6 +858,16 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "format.color" if only(p, &["color"]) => {
             out.extend(home_unless(app, &["Shape Format"]));
             colour_menu(&mut out, p, "Font Color options", "Automatic")?;
+        }
+        "format.columns" if only(p, &["count", "spacing"]) => {
+            // The menu's rows also set an 18 pt gap; a count alone, or another gap, goes through More Columns
+            out.extend(home);
+            out.extend([click("Columns"), item("More Columns…")]);
+            number_field(&mut out, "Number:", &number(p.get("count")?.as_f64()?));
+            if let Some(gap) = p.get("spacing").and_then(Value::as_f64) {
+                number_field(&mut out, "Spacing (in):", &points(gap));
+            }
+            out.push(lowest("OK"));
         }
         "format.highlight" if only(p, &["color"]) => {
             out.extend(home);

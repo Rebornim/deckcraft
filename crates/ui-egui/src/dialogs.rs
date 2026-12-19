@@ -85,6 +85,8 @@ pub(crate) struct DialogState {
     pub requests: Vec<DialogRequest>,
     /// Unapplied Paragraph values held during a Tabs round trip.
     pub paragraph_draft: Option<craft::text::ui::character::ParagraphFormat>,
+    /// The values the open Paragraph dialog began with: OK sends only what was changed.
+    pub paragraph_began: Option<Value>,
     /// The default tab interval the open Tabs dialog began with: OK sends it only once it was changed.
     pub tabs_default: Option<f32>,
     /// Document locations corresponding to the spelling dialog's items.
