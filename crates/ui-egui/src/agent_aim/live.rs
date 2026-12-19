@@ -1217,7 +1217,26 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
             }
             None => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
         },
-        Do::Drag | Do::DragTo(_) => live.failed = Some("the drag was never made".to_owned()),
+        // The show went by the drag's start before a frame saw it there: the drag is made in one go, start to end
+        Do::Drag | Do::DragTo(_) => {
+            let rect = live.steps[i].rect.unwrap_or(Rect::NOTHING);
+            let (from, to) = match live.steps[i].act {
+                Do::Drag => (rect.left_top(), rect.right_bottom()),
+                _ => (rect.center(), live.steps[i].to.unwrap_or(Rect::NOTHING).center()),
+            };
+            let known = live.steps[i].rect.is_some() && (matches!(live.steps[i].act, Do::Drag) || live.steps[i].to.is_some());
+            if known && from.is_finite() && to.is_finite() {
+                host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::default(), true);
+                host.inject_move(ViewportId::ROOT, from.lerp(to, 0.5), Mods::default(), 0.0);
+                host.inject_move(ViewportId::ROOT, to, Mods::default(), 0.0);
+                host.inject_release(ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
+                live.steps[i].done = true;
+                live.hold = true;
+                live.quiet = QUIET;
+            } else {
+                live.failed = Some("the drag was never made".to_owned());
+            }
+        }
         Do::Double => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
     }
     if live.failed.is_some() {
