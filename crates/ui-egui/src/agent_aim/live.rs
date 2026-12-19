@@ -347,6 +347,8 @@ pub struct Outcome {
 /// Starts, steps and ends the command being done through the window: once a frame, before the pointer is told where
 /// to go
 pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
+    // The agent's own drags land on its values: no smart guide or grid moves them, as no key held for that shows
+    app.session.tool.exact = app.agent_live.as_ref().is_some_and(|live| live.noroute.is_none() && live.hushed.is_none());
     if let Some(live) = app.agent_live.as_ref()
         && live.request.is_some()
     {
@@ -910,11 +912,14 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
     };
     let mut before = None;
     let mut out = Vec::new();
-    for step in &live.steps {
+    let count = live.steps.len();
+    for (at, step) in live.steps.iter().enumerate() {
         // A step done stays where it was done: what its click closed or moved is not followed
         let found = if step.done || live.pressed { step.rect } else { place(app, ctx, &step.at, before.or(step.rect), &live.params) };
-        let named =
-            matches!(step.at, At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..) | At::Choice(_) | At::Check(_) | At::InPane(..) | At::Nth(..));
+        let named = matches!(
+            step.at,
+            At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..) | At::Choice(_) | At::Check(_) | At::InPane(..) | At::Nth(..) | At::DialogField
+        );
         let stop = match (&step.act, found) {
             (_, None) if matches!(step.at, At::Here) => None,
             (Do::Drag, Some(rect)) => Some(Stop::Box(rect.left_top(), rect.right_bottom())),
@@ -937,8 +942,26 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             _ => 1,
         };
         out.extend(std::iter::repeat_n(stop, rings).flatten());
+        // Already as asked, last of all: the pointer shows the place, with no click, and moves on off it, so it is not
+        // left standing on a control as if to press it
+        if matches!(step.act, Do::Look)
+            && at + 1 == count
+            && let Some(rect) = found.or(step.rect)
+        {
+            out.push(Stop::Hop(off(ctx, rect)));
+        }
     }
     out
+}
+
+/// A point beside `rect`, clear of it, where the pointer rests once it has shown it: below and to the right, or above
+/// where the window ends below it
+fn off(ctx: &Context, rect: Rect) -> Pos2 {
+    let gap = egui::vec2(rect.width() / 2.0 + 36.0, rect.height() / 2.0 + 28.0);
+    let screen = ctx.content_rect().shrink(24.0);
+    let below = rect.center() + gap;
+    let at = if screen.contains(below) { below } else { rect.center() + egui::vec2(gap.x, -gap.y) };
+    screen.clamp(at)
 }
 
 fn name_of(at: &At) -> String {
@@ -988,6 +1011,10 @@ const HOVER: f64 = 0.5;
 const DOUBLE_CLICK: f64 = 0.45;
 /// How long the pointer rests on another pick (a dialog's button, a way's last click) before it clicks it
 const PICK: f64 = 0.15;
+/// How long a key pressed again waits after each press, so each shows
+const REPEAT: f64 = 0.25;
+/// How long the pointer hovers on a place that is already as the command asks, with no click, before it moves on
+const LOOK: f64 = 0.35;
 /// How long a short value just typed is held in its field before the next step, in seconds of real time
 const SHOWN: f64 = 0.4;
 /// Frames the pointer rests on a drag's start once pressed
@@ -1042,13 +1069,23 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // A click that only opens the way on (a field typed in next, a list whose item is picked next) does not rest:
     // the pick after it does
     let leads_on = live.steps.get(i + 1).is_some_and(|next| matches!(next.act, Do::Type(_) | Do::Key(..)) || matches!(next.at, At::Item(_)));
-    let rests = matches!(act, Do::Look) || matches!(act, Do::Click(_)) && (matches!(live.steps[i].at, At::Item(_)) || last || (open && !leads_on));
+    // A click with a key held rests too, so the key shows on the place before the click
+    let held = matches!(act, Do::Click(mods) if mods.shift || mods.cmd || mods.ctrl);
+    let rests = matches!(act, Do::Look)
+        || held
+        || matches!(act, Do::Click(_)) && (matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) || last || (open && !leads_on));
     if rests && let Some(at) = rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
         if live.resting != Some(i) {
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
             live.resting = Some(i);
             // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment
-            let rest = if matches!(live.steps[i].at, At::Item(_)) { HOVER } else { PICK };
+            let rest = if matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) {
+                HOVER
+            } else if matches!(act, Do::Look) {
+                LOOK
+            } else {
+                PICK
+            };
             live.hover_until = ctx.input(|i| i.time) + rest;
             pointer::pause(ctx);
             return true;
@@ -1059,9 +1096,25 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             return false;
         }
     }
+    // Keys go only into the field the way clicked, while it has the keyboard: anywhere else they would act on the window
+    if let Some(why) = lost_field(ctx, live, i) {
+        give_up(live, why);
+        return false;
+    }
+    // A click right where the last one was would add to its count: a double or triple click waits the double click out
+    if matches!(act, Do::Double | Do::Triple)
+        && let (Some((spot, when)), Some(rect)) = (live.clicked_at, rect)
+        && spot.distance(rect.center()) < 8.0
+        && ctx.input(|i| i.time) < when + DOUBLE_CLICK
+    {
+        pointer::pause(ctx);
+        ctx.request_repaint();
+        return false;
+    }
     let given = match act {
         Do::Click(mods) => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
+            pointer::clicked(ctx, at);
             live.clicked_at = Some((at, ctx.input(|i| i.time)));
             live.steps[i].done = true;
             live.hold = true;
@@ -1069,12 +1122,15 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         }),
         Do::Context => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Secondary, 1, Mods::default(), false);
+            pointer::clicked(ctx, at);
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
         }),
         Do::Triple => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 3, Mods::default(), false);
+            pointer::clicked(ctx, at);
+            live.clicked_at = Some((at, ctx.input(|i| i.time)));
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
@@ -1085,6 +1141,8 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         },
         Do::Double => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 2, Mods::default(), false);
+            pointer::clicked(ctx, at);
+            live.clicked_at = Some((at, ctx.input(|i| i.time)));
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
@@ -1100,8 +1158,11 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         Do::Key(key, mods, _) => {
             // Esc and the arrows on the slide are the slide's: a ribbon button the last click left focused does not take
             // them
+            // Text being edited keeps the keyboard: its Esc leaves the text
+            let editing = app.session.active().is_some_and(|state| state.selection.text.is_some());
             if matches!(key, Key::Escape | Key::Left | Key::Right | Key::Up | Key::Down)
                 && matches!(live.steps[i].at, At::Shape(_))
+                && !editing
                 && let Some(focused) = ctx.memory(|memory| memory.focused())
             {
                 ctx.memory_mut(|memory| memory.surrender_focus(focused));
@@ -1110,6 +1171,10 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
+            // The same key again (an arrow pressed a few times): each press shows on its own
+            if live.steps.get(i + 1).is_some_and(|next| matches!(next.act, Do::Key(again, ..) if again == key)) {
+                live.shown_until = ctx.input(|input| input.time) + REPEAT;
+            }
             Some(())
         }
         Do::Look => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|_| {
@@ -1358,9 +1423,58 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
     Some(true)
 }
 
+/// The way is given up: no step is done any more, and the command runs as it is once its request comes
+fn give_up(live: &mut Live, why: String) {
+    live.failed = Some(why);
+    live.typed = 0;
+    live.steps.iter_mut().for_each(|step| step.done = true);
+}
+
+/// Why step `i`, a key or text for the field a step before it clicked, must not be given: that field does not have the
+/// keyboard (a menu closed under it, a click went elsewhere). `None` for keys that go to no field.
+fn lost_field(ctx: &Context, live: &Live, i: usize) -> Option<String> {
+    let typing = |step: &Step| matches!(step.act, Do::Type(_)) || matches!(step.act, Do::Key(Key::A, mods, _) if mods.cmd);
+    let step = live.steps.get(i)?;
+    let ends = matches!(step.act, Do::Key(Key::Enter | Key::Tab, ..));
+    if !(typing(step) || ends) || !matches!(step.at, At::Here) {
+        return None;
+    }
+    // The field: the click before the keys typed into it so far
+    let field = live.steps[..i].iter().rev().find(|before| !typing(before))?;
+    let into_field = matches!(field.at, At::Field(..) | At::DialogField | At::Choice(_) | At::InPane(..))
+        && matches!(field.act, Do::Click(_) | Do::Double | Do::Triple);
+    if !into_field {
+        return None;
+    }
+    let rect = field.rect?;
+    // Text being edited on the slide, or the window's shortcuts, would take the keys: some field must have them
+    if !ctx.egui_wants_keyboard_input() {
+        return Some(format!("{} does not have the keyboard", name_of(&field.at)));
+    }
+    // A pane's row or a choice box may hand the keyboard to a box of its own beside it: any field will do there
+    if !matches!(field.at, At::Field(..) | At::DialogField) {
+        return None;
+    }
+    let focused = ctx.memory(|memory| memory.focused());
+    let at = focused.and_then(|id| {
+        let host = WindowHost::of(ctx);
+        let tree = host.access_tree_view(ViewportId::ROOT);
+        tree.and_then(|tree| tree.bounds_of(craft::ui::runtime::egui::access::NodeKey::of(id))).or_else(|| ctx.read_response(id).map(|response| response.rect))
+    });
+    match at {
+        Some(at) if at.expand(4.0).intersects(rect) => None,
+        Some(_) => Some(format!("the keyboard is not in {}", name_of(&field.at))),
+        None => Some(format!("{} does not have the keyboard", name_of(&field.at))),
+    }
+}
+
 /// A step left once the pointer's show is over: typed, pressed or let go where the pointer stands; a click the
 /// pointer never landed on fails the way
 fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
+    if let Some(why) = lost_field(ctx, live, i) {
+        give_up(live, why);
+        return false;
+    }
     match live.steps[i].act.clone() {
         Do::Type(text) => type_next(ctx, host, live, i, &text),
         Do::Key(key, mods, _) => {
@@ -1430,6 +1544,10 @@ fn comes_to(app: &SlideApp, live: &Live) -> bool {
     }
     let (Some(expected), Some(state)) = (&live.expected, app.session.active()) else { return false };
     if state.selection.slide != expected.slide && !live.lenient {
+        return false;
+    }
+    // Leaving the text changes no document: the text must be left
+    if live.command == "text.exit" && state.selection.text.is_some() {
         return false;
     }
     if live.selects && sorted(&state.selection.shapes) != expected.shapes {

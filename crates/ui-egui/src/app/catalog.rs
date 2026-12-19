@@ -210,6 +210,11 @@ pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, St
     for (id, bindings) in replacements {
         catalog = catalog.replace_defaults(id, bindings);
     }
+    // A painting tool's digit keys for its opacity come with the linked canvas: no tool here has an opacity, so a digit
+    // typed outside a text box fires nothing
+    for def in <craft::ui::canvas::OpacityDigit as craft::ui::runtime::commands::CommandSet>::defs().map_err(|e| e.to_string())? {
+        catalog = catalog.replace_defaults(def.command.id.clone(), Vec::new());
+    }
     // The document editor opens the app's Font dialog; there is no Character pane.
     Ok(catalog.replace_defaults("textEditor.character_panel", Vec::new()))
 }

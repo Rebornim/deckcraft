@@ -126,7 +126,7 @@ impl Session {
     /// already sits on a line (distance 0) doesn't win and leave the dragged edge unsnapped.
     fn snap_edges(&self, r: Rect, exclude: &[ShapeId], tol: f64, enabled: bool, xs_on: [bool; 3], ys_on: [bool; 3]) -> (Vec2, Vec<Guide>) {
         let Some(st) = self.active() else { return (Vec2::ZERO, vec![]) };
-        if !enabled || !self.prefs.smart_guides {
+        if !enabled || !self.prefs.smart_guides || self.tool.exact {
             return (Vec2::ZERO, vec![]);
         }
         let size = st.doc.slide_size;

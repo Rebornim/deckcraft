@@ -308,6 +308,8 @@ pub struct ToolState {
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
     /// Drawing guides are shown (View › Guides): shapes snap to them.
     pub guides_visible: bool,
+    /// Drags land exactly where the pointer goes, with no snapping: an agent's drags, made to land on its values.
+    pub exact: bool,
     /// Pressure from the pointer event being handled, if the device reported one.
     pressure: Option<f32>,
 }

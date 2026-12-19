@@ -34,6 +34,8 @@ pub(super) enum Check {
     Opened(usize),
     /// The grid's spacing and snapping, where given
     Grid(Option<f64>, Option<bool>),
+    /// The Thesaurus pane looks up this word
+    Thesaurus(String),
 }
 
 /// Where a step works on the selected shape
@@ -149,6 +151,7 @@ pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
         Check::ShowAt(slide) => app.show.as_ref().is_some_and(|show| show.state.slide == *slide),
         Check::Ink(ink) => matches!(app.session.tool.kind, deckcraft_engine::ToolKind::Ink { .. }) == *ink,
         Check::Opened(before) => app.session.documents().len() > *before && !app.backstage_open(),
+        Check::Thesaurus(word) => app.ui.pane.as_deref() == Some("thesaurus") && app.thesaurus_query.trim() == word.trim(),
         Check::Grid(spacing, snap) => {
             let prefs = &app.session.prefs;
             spacing.is_none_or(|spacing| (prefs.grid_spacing - spacing).abs() < 0.01) && snap.is_none_or(|snap| prefs.snap_to_grid == snap)
@@ -213,6 +216,15 @@ fn number_field(out: &mut Vec<Step>, name: &str, text: &str) {
     out.push(ctrl(Key::A, "Ctrl+A"));
     out.push(typed(text));
     out.push(key(Key::Tab, "Tab"));
+}
+
+/// A number box in an open menu: a click puts it in edit, three clicks take its text (Ctrl+A would reach the window and
+/// close the menu), then the value and Enter, which the box takes and the menu closes with
+fn menu_number(out: &mut Vec<Step>, at: At, text: &str) {
+    out.push(Step::click(at.clone()));
+    out.push(Step::new(at, Do::Triple));
+    out.push(typed(text));
+    out.push(key(Key::Enter, "Enter"));
 }
 
 /// A length typed in points: the box takes the unit with it
@@ -744,10 +756,23 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             }
             Plan::ui(out, Check::Pane(pane.map(str::to_owned)))
         }
-        "review.thesaurusPane" if app.ui.pane.as_deref() != Some("thesaurus") => {
-            let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
-            out.push(click("Thesaurus"));
-            Plan::ui(out, Check::Pane(Some("thesaurus".to_owned())))
+        "review.thesaurusPane" if only(p, &["word"]) => {
+            let word = p.get("word").and_then(Value::as_str).filter(|word| !word.is_empty());
+            let open = app.ui.pane.as_deref() == Some("thesaurus");
+            let mut out: Vec<Step> = Vec::new();
+            if !open {
+                out.extend(tab(app, "Review"));
+                out.push(click("Thesaurus"));
+            }
+            // The word is typed into the pane's search box, as a person looks one up
+            match word {
+                Some(word) => {
+                    typed_field(&mut out, At::Field("Search for a word".to_owned(), Find::First), word, false);
+                    Plan::ui(out, Check::Thesaurus(word.to_owned()))
+                }
+                None if open => None,
+                None => Plan::ui(out, Check::Pane(Some("thesaurus".to_owned()))),
+            }
         }
         "view.slideMaster" | "view.notesMaster" if only(p, &[]) => {
             let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
@@ -877,8 +902,7 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let value = p.get("value")?.as_f64()?;
             out.extend(tab(app, "Shape Format"));
             out.push(click("Text Fill"));
-            number_field(&mut out, "Transparency", &format!("{}%", number(value * 100.0)));
-            out.push(key(Key::Escape, "Esc"));
+            menu_number(&mut out, At::Field("Transparency".to_owned(), Find::Lowest), &format!("{}%", number(value * 100.0)));
         }
         "format.textOutline" if only(p, &["color"]) => {
             out.extend(tab(app, "Shape Format"));
@@ -1113,10 +1137,7 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let smoothing = p.get("smoothing")?.as_f64()?;
             out.extend(tab(app, "Shape Format"));
             out.push(click("Edit Shape"));
-            // In the open menu three clicks take the box's text: Ctrl+A would reach the window and close the menu
-            out.push(Step::new(At::Field("Smooth Corners".to_owned(), Find::First), Do::Triple));
-            out.push(typed(&number(smoothing)));
-            out.push(key(Key::Enter, "Enter"));
+            menu_number(&mut out, At::Field("Smooth Corners".to_owned(), Find::First), &number(smoothing));
         }
         // Action Settings, from Insert's Action menu: a link to the next slide, or none
         "shape.action" if only(p, &["action"]) => {
@@ -1350,12 +1371,19 @@ fn nudge(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
     if let [id] = named(p).as_slice() {
         *out = select_one(app, *id);
     }
-    for (d, plus, minus) in [(dx, (Key::Right, "→"), (Key::Left, "←")), (dy, (Key::Down, "↓"), (Key::Up, "↑"))] {
+    // Each press shows as one more keycap, so how many there were can be counted
+    for (d, plus, minus) in [(dx, (Key::Right, &RIGHTS), (Key::Left, &LEFTS)), (dy, (Key::Down, &DOWNS), (Key::Up, &UPS))] {
         let (k, shown) = if d > 0.0 { plus } else { minus };
-        out.extend((0..presses(d).unsigned_abs()).map(|_| key(k, shown)));
+        out.extend((0..presses(d).unsigned_abs() as usize).map(|n| key(k, shown[n.min(shown.len() - 1)])));
     }
     Some(())
 }
+
+/// An arrow's keycaps after one, two, … presses
+const RIGHTS: [&str; 6] = ["→", "→ →", "→ → →", "→ → → →", "→ → → → →", "→ → → → → →"];
+const LEFTS: [&str; 6] = ["←", "← ←", "← ← ←", "← ← ← ←", "← ← ← ← ←", "← ← ← ← ← ←"];
+const DOWNS: [&str; 6] = ["↓", "↓ ↓", "↓ ↓ ↓", "↓ ↓ ↓ ↓", "↓ ↓ ↓ ↓ ↓", "↓ ↓ ↓ ↓ ↓ ↓"];
+const UPS: [&str; 6] = ["↑", "↑ ↑", "↑ ↑ ↑", "↑ ↑ ↑ ↑", "↑ ↑ ↑ ↑ ↑", "↑ ↑ ↑ ↑ ↑ ↑"];
 
 /// Edit Points: the shape's own menu opens it; a vertex is dragged, or right-clicked for its menu
 fn points_of(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
@@ -1816,8 +1844,7 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let several = slide.animations.iter().filter(|anim| anim.shape == effect.shape).count() > 1;
             match index.filter(|_| several) {
                 Some(at) => {
-                    let nth = slide.animations.iter().take(at).filter(|anim| anim.shape == effect.shape).count();
-                    let name = state.shape(effect.shape)?.name.clone();
+                    let (name, nth) = pane_row_of(state, slide, at)?;
                     out = Vec::new();
                     open_pane(app, &mut out, "animation")?;
                     out.push(Step::click(At::InPane(name, nth)));
@@ -1847,10 +1874,7 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "animation.remove" | "animation.move" if p.get("index").is_some() => {
             let slide = state.doc.slides.get(state.selection.slide)?;
             let at = p.get("index")?.as_u64()? as usize;
-            let effect = slide.animations.get(at)?;
-            // A pane row is named by its shape: the effect is its shape's row as many rows down as it has effects before it
-            let nth = slide.animations.iter().take(at).filter(|anim| anim.shape == effect.shape).count();
-            let name = state.shape(effect.shape)?.name.clone();
+            let (name, nth) = pane_row_of(state, slide, at)?;
             let entry = if command == "animation.remove" {
                 "Remove"
             } else {
@@ -1869,6 +1893,17 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     }
     Plan::doc(out)
 }
+/// The animation pane's row of effect `at`: rows are named by their shape, as the pane names it, and two shapes may
+/// share a name, so the row is the one of that name as many rows down as rows of that name come before it
+fn pane_row_of(state: &deckcraft_engine::DocState, slide: &deckcraft_model::Slide, at: usize) -> Option<(String, usize)> {
+    let shown = |anim: &deckcraft_model::anim::Animation| {
+        state.shapes().iter().find(|s| s.id == anim.shape).map(|s| s.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| format!("Shape {}", anim.shape))
+    };
+    let name = shown(slide.animations.get(at)?);
+    let nth = slide.animations.iter().take(at).filter(|anim| shown(anim) == name).count();
+    Some((name, nth))
+}
+
 /// The Transitions tab: the gallery, Effect Options, the timing boxes and Sound
 fn transitions(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let state = app.session.active()?;
@@ -2360,7 +2395,13 @@ fn in_pane(ctx: &Context, name: &str, nth: usize) -> Option<Rect> {
     // The pane's title bar, with its Close, sits just above what it notes
     let pane = craft::automation::pointer::noted(ctx, "pane")?.expand(40.0);
     // The row is taken by its name, at its left: a row's right part may be a bar of its own that takes the press
-    let row = nth_named(ctx, name, nth, Some(pane))?;
+    // A pane's row may carry its name twice (the row and its name's cell): one per row counts
+    let want = squash(name);
+    let mut rows: Vec<Rect> =
+        accessible(ctx).into_iter().filter(|(named, rect)| squash(named) == want && pane.contains(rect.center())).map(|(_, rect)| rect).collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()).then(a.left().total_cmp(&b.left())));
+    rows.dedup_by(|a, b| (a.center().y - b.center().y).abs() < a.height().min(b.height()) / 2.0);
+    let row = *rows.get(nth)?;
     Some(Rect::from_min_size(row.min, egui::vec2((row.width() * 0.35).min(120.0), row.height())))
 }
 
