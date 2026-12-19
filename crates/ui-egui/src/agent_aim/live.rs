@@ -849,8 +849,8 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             (Do::Type(_), Some(rect)) => Some(Stop::Hop(rect.center())),
             (_, Some(rect)) if named => Some(Stop::Press(rect)),
             (_, Some(rect)) => Some(Stop::Click(rect.center())),
-            (_, None) if named => Some(Stop::Later(name_of(&step.at))),
-            (_, None) => Some(Stop::Missing(name_of(&step.at))),
+            // Not on screen yet: a step before brings it, and the pointer goes to it once it shows
+            (_, None) => Some(Stop::Later(name_of(&step.at))),
         };
         before = found.or(step.rect).or(before);
         out.extend(stop);
