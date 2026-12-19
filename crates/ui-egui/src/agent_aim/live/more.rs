@@ -797,7 +797,8 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             } else {
                 out.extend([click("Check Accessibility"), lowest("Close")]);
             }
-            Plan::doc(out)
+            // A check goes through the slides it finds something on: the slide it ends on is not its result
+            Plan::doc(out).map(Plan::lenient)
         }
         "tool.set" => {
             let kind = p.get("kind").and_then(Value::as_str).unwrap_or("select");
@@ -1586,7 +1587,13 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             typed_field(&mut out, At::Field("Address:".to_owned(), Find::Lowest), text("url")?, false);
             out.push(lowest("OK"));
         }
-        "insert.dateTime" if text("format").is_none_or(|format| format == "datetime1") && only(p, &["format"]) => {
+        // The dialog always names its language (English unless changed) and updating: other values have no way through it
+        "insert.dateTime"
+            if text("format").is_none_or(|format| format == "datetime1")
+                && text("language") == Some("en-US")
+                && p.get("update").and_then(Value::as_bool).is_none_or(|update| update)
+                && only(p, &["format", "language", "update"]) =>
+        {
             out.extend([click("Date & Time"), lowest("OK")]);
         }
         "insert.slideNumber" => out.push(click("Slide Number")),
@@ -2010,6 +2017,10 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(key(Key::End, "End"));
             out.push(key(Key::Enter, "Enter"));
             out.push(typed(text("text")?));
+            // The row keeps its text once the typing ends: Enter ends it, and Backspace takes away the empty row Enter
+            // began after it
+            out.push(key(Key::Enter, "Enter"));
+            out.push(key(Key::Backspace, "Backspace"));
         }
         "smartArt.addNode" if only(p, &["position"]) => {
             graphic?;

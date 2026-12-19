@@ -1050,14 +1050,14 @@ fn stop_after(live: &Live, i: usize) -> usize {
 
 /// Holds the pointer's show while the window has not taken step `i`
 fn hold_for(ctx: &Context, live: &mut Live, i: usize) {
-    // The pointer stays on a click's place until the window was given the click: it never goes on ahead of the window
-    // nor, while it drags, goes on to the next place before the drag is let go. A step the window never takes holds it
-    // a few seconds at most.
+    // The pointer stays on a click's place until the window was given the click: it never goes on ahead of the window.
+    // A drag is the window's own as the pointer goes along it. A step the window never takes holds it a few seconds
+    // at most.
     let clicks = matches!(live.steps[i].act, Do::Click(_) | Do::Double | Do::Triple | Do::Context | Do::Look);
-    let drags = matches!(live.steps[i].act, Do::Drag | Do::DragTo(_));
     let stop = pointer::stop_now(ctx);
-    let own = stop.is_some_and(|now| now + 1 == stop_after(live, i))
-        && (drags || (clicks && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center()))));
+    let own = clicks
+        && stop.is_some_and(|now| now + 1 == stop_after(live, i))
+        && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center()));
     let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
     if own || ahead {
         let now = ctx.input(|input| input.time);
