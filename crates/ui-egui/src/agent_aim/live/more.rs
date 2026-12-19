@@ -915,9 +915,10 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                 return None;
             }
             out.extend(home);
-            out.extend([click("Line Spacing"), item("Tabs…")]);
+            // Set adds a stop row, last in the list; its position box takes the value, Tab ends the edit
+            out.extend([click("Line Spacing"), item("Tabs…"), lowest("Set")]);
             typed_field(&mut out, At::Field("Tab stop position:".to_owned(), Find::Lowest), &points(add.get("pos")?.as_f64()?), false);
-            out.extend([lowest("Set"), lowest("OK")]);
+            out.extend([key(Key::Tab, "Tab"), lowest("OK")]);
         }
         "format.autofit" | "format.margins" => {
             if app.ui.pane.as_deref() != Some("format") {
@@ -1084,7 +1085,7 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         }
         "shape.quickStyle" if only(p, &["index"]) => {
             out.extend(tab(app, "Shape Format"));
-            out.extend([click("Quick Styles"), item(format!("Quick Style {}", p.get("index")?.as_u64()? + 1))]);
+            out.extend([click("Shape Styles"), item(format!("Quick Style {}", p.get("index")?.as_u64()? + 1))]);
         }
         "shape.merge" if only(p, &["op"]) => {
             out.extend(tab(app, "Shape Format"));
@@ -1497,6 +1498,8 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let style = p.get("style").and_then(Value::as_u64).unwrap_or(0);
             out.extend([click("Decorative Text"), item(format!("Decorative Text style {}", style + 1))]);
             if let Some(value) = text("text") {
+                // Into its text, which is all taken and typed over
+                out.push(Step::new(At::Sel(Spot::Centre), Do::Double));
                 out.push(ctrl(Key::A, "Ctrl+A"));
                 out.push(typed(value));
             }
@@ -2205,9 +2208,15 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             let id = *state.selection.shapes.first()?;
             let now = xfrm(app, id)?;
             match spot {
-                Spot::Centre => shape(app, id).map(|rect| point(rect.center())),
+                Spot::Centre => match grab(app, id) {
+                    None => shape(app, id).map(|rect| point(rect.center())),
+                    Some((dx, dy)) => slide_point(now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy),
+                },
                 Spot::Handle(k) => handle(app, id, *k).map(point),
-                Spot::MovedTo(x, y) => slide_point(x + now.w / 2.0, y + now.h / 2.0),
+                Spot::MovedTo(x, y) => {
+                    let (dx, dy) = grab(app, id).unwrap_or_default();
+                    slide_point(x + now.w / 2.0 + dx, y + now.h / 2.0 + dy)
+                }
                 Spot::Wide(w) => slide_point(now.x + w, now.y + now.h),
                 Spot::Sized(w, h) => slide_point(now.x + w, now.y + h),
             }
@@ -2306,8 +2315,36 @@ fn dialog_field(ctx: &Context) -> Option<Rect> {
     let middle = ctx.content_rect().center();
     tree.keys()
         .into_iter()
-        .filter(|key| tree.role_of(*key) == Some(craft::ui::contract::Role::TEXT_INPUT))
+        .filter(|key| {
+            let role = tree.role_of(*key);
+            role == Some(craft::ui::contract::Role::TEXT_INPUT) || role == Some(craft::ui::contract::Role::MULTILINE_TEXT_INPUT)
+        })
         .filter_map(|key| tree.bounds_of(key))
         .filter(|rect| rect.is_finite() && rect.is_positive())
         .min_by(|a, b| a.center().distance(middle).total_cmp(&b.center().distance(middle)))
+}
+
+/// Where a shape is taken to move it, from its middle when the middle is not its own: the nearest point around it that
+/// is (an icon's middle may be hollow, and a press there takes what is behind it)
+fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
+    let now = xfrm(app, id)?;
+    let (cx, cy) = (now.x + now.w / 2.0, now.y + now.h / 2.0);
+    let ours = |dx: f64, dy: f64| {
+        let at = deckcraft_engine::geom::Point::new(cx + dx, cy + dy);
+        matches!(app.session.hit_test(at, 0.0), Some(deckcraft_engine::tools::Hit::Shape { id: hit, .. }) if hit == id)
+    };
+    if ours(0.0, 0.0) {
+        return None;
+    }
+    for ring in 1..=8u8 {
+        let r = f64::from(ring) / 18.0;
+        for k in 0..16u8 {
+            let a = f64::from(k) * std::f64::consts::TAU / 16.0;
+            let (dx, dy) = (a.cos() * now.w * r, a.sin() * now.h * r);
+            if ours(dx, dy) {
+                return Some((dx, dy));
+            }
+        }
+    }
+    None
 }

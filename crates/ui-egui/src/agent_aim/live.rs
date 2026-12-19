@@ -1006,7 +1006,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     let host = WindowHost::of(ctx);
     let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
     live.on_step = rect.filter(|rect| landed(ctx, rect.center())).map(|_| i);
-    if let Some(waits) = search(ctx, &host, live, i) {
+    if let Some(waits) = search(app, ctx, &host, live, i) {
         return waits;
     }
     // A place that never came is not looked for again
@@ -1258,9 +1258,30 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
 
 /// A place the step before brings on screen and that does not show yet: the show waits for it a moment, and an item a
 /// long list does not show is scrolled to, below what the step before opened. `None` once it shows.
-fn search(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> Option<bool> {
+fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> Option<bool> {
     let step = &live.steps[i];
     let typed = matches!(step.act, Do::Type(_) | Do::Key(..)) || matches!(step.at, At::Here);
+    // A slide's thumbnail the list does not show: the list is scrolled towards it, a step at a time
+    if let At::Thumb(index) = step.at
+        && step.rect.is_none()
+        && live.searching < 90
+        && let Some(list) = pointer::noted(ctx, "thumbs")
+    {
+        live.searching += 1;
+        if live.searching.is_multiple_of(6) {
+            let shown = app.session.active().and_then(|state| (0..state.doc.slides.len()).find(|at| thumb(app, ctx, Some(*at)).is_some()));
+            let up = shown.is_some_and(|first| index < first);
+            host.inject_wheel(
+                ViewportId::ROOT,
+                list.center(),
+                Vec2::new(0.0, if up { 120.0 } else { -120.0 }),
+                egui::MouseWheelUnit::Point,
+                Mods::default(),
+            );
+        }
+        pointer::pause(ctx);
+        return Some(true);
+    }
     let item = matches!(step.at, At::Item(_));
     if typed || step.rect.is_some() || i == 0 || !live.steps[i - 1].done || live.searching >= if item { 8 * 30 } else { 90 } {
         return None;

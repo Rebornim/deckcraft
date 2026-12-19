@@ -780,8 +780,14 @@ fn cell_centre(app: &SlideApp, id: ShapeId, row: usize, col: usize) -> Option<Po
 
 /// Notes where the slide thumbnails are drawn, by slide id: one not drawn now is not there for the pointer
 pub(crate) fn drawn_thumbs(ctx: &Context, shown: impl Iterator<Item = (u64, Rect)>) {
+    // The part of the list they fill, where a wheel scrolls it to a thumbnail it does not show
+    let mut list = Rect::NOTHING;
     for (id, rect) in shown.filter(|(_, rect)| rect.is_positive()) {
         note(ctx, ("thumb", id), rect);
+        list = list.union(rect);
+    }
+    if list.is_positive() {
+        note(ctx, "thumbs", list);
     }
 }
 
