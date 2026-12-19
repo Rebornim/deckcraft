@@ -60,6 +60,10 @@ fn tool(name: &str, title: &str, desc: &str, schema: Value, read_only: bool) -> 
     json!({"name": name, "title": title, "description": desc, "inputSchema": schema, "annotations": {"title": title, "readOnlyHint": read_only, "openWorldHint": false}})
 }
 
+/// The `agent_resume` tool's description: the person stops the agent with Esc in the window, and only they say when it
+/// goes on.
+const RESUME_DESCRIPTION: &str = "Go on after the person stopped you by pressing Esc in the DeckCraft window: until then every command that changes something is refused. Call this ONLY after the person says in the chat that you may continue; never call it on your own.";
+
 /// The `agent_folders` tool's description: the suite's own words on the desktop.
 #[cfg(not(target_arch = "wasm32"))]
 const FOLDERS_DESCRIPTION: &str = craft::control::agents::FOLDERS_TOOL_DESCRIPTION;
@@ -294,6 +298,7 @@ pub fn tool_definitions() -> Vec<Value> {
             false,
         ),
         tool("agent_folders", "Agent folders", FOLDERS_DESCRIPTION, obj(json!({}), &[]), true),
+        tool("agent_resume", "Resume after a stop", RESUME_DESCRIPTION, obj(json!({}), &[]), false),
     ]
 }
 
@@ -503,6 +508,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
             wrap(b.call(m, a.get("params").cloned().unwrap_or(json!({}))))
         }
         "agent_folders" => wrap(b.call(crate::headless::FOLDERS_METHOD, json!({}))),
+        "agent_resume" => wrap(b.call(crate::headless::RESUME_METHOD, json!({}))),
         other => ToolResult::error(format!("unknown tool `{other}`")),
     }
 }

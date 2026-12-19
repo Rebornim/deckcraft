@@ -46,6 +46,8 @@ pub(crate) struct PrefDraft {
     /// Interface language: [`crate::i18n::AUTO`] or a language code. Cancel writes back the saved
     /// value as it was, even a code this build doesn't offer (`UiState::sanitized` keeps it).
     language: String,
+    /// Preferences › AI Integrations: the person's input is locked while an agent works in the window.
+    agent_lock: bool,
 }
 
 // One order serves the form, automation and both directions of the flags transaction.
@@ -97,6 +99,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
         ac_ordinals: prefs.ac_ordinals,
         ac_lists: prefs.ac_lists,
         language: app.ui.language.clone(),
+        agent_lock: app.ui.agent_lock,
     }
 }
 
@@ -115,6 +118,9 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     // build has, and Cancel restores the saved one even when this build doesn't offer it.
     if app.ui.language != draft.language {
         app.ui.language.clone_from(&draft.language);
+    }
+    if app.ui.agent_lock != draft.agent_lock {
+        app.ui.agent_lock = draft.agent_lock;
     }
     let prefs = &mut app.session.prefs;
     macro_rules! assign {
@@ -372,7 +378,13 @@ impl PreferencesModel for PreferencesDialog {
         if page == crate::agents::PAGE
             && let Some(agents) = self.agents.as_mut()
         {
-            return agents.show(ui);
+            let changed = agents.show(ui);
+            // The window shared with an agent: the person may lock their own input while it works
+            let locked = self.draft.agent_lock;
+            if agents.mcp_flag {
+                Checkbox::new(Bind::bound(&mut self.draft.agent_lock)).label(tl!("Lock my input while the agent works")).show(ui);
+            }
+            return changed || locked != self.draft.agent_lock;
         }
         let _ = (ui, page);
         false

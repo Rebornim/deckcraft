@@ -20,6 +20,9 @@ impl Default for Headless {
     }
 }
 
+/// The method the `agent_resume` tool calls: the agent goes on after the person stopped it with Esc in the window.
+pub const RESUME_METHOD: &str = "agent.resume";
+
 /// The method the `agent_folders` tool calls: the folders this session's file commands may use.
 pub const FOLDERS_METHOD: &str = "agent.folders";
 /// What a tool that needs the window says in a session without one.
@@ -201,6 +204,8 @@ impl Headless {
             "app.export" => self.exec("file.export", p),
             "ui.inspect" => Ok(json!({"headless": true, "tool": serde_json::to_value(&self.session.tool.kind).unwrap_or_default()})),
             FOLDERS_METHOD => Ok(headless_folders(self.roots.as_deref())),
+            // No window, so no person to stop the agent: nothing to resume
+            RESUME_METHOD => Ok(json!({"resumed": false})),
             m if m.starts_with("ui.") || m.starts_with("app.") => Err(format!("`{m}`: {NEEDS_WINDOW}")),
             other => Err(format!("unknown method `{other}`")),
         }

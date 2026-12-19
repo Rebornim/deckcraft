@@ -20,11 +20,11 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     ..craft::update::suite::DECKCRAFT
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+mod agent_aim;
 /// Agents in the open window through the ArtCraft Launcher's switch (desktop).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
-#[cfg(not(target_arch = "wasm32"))]
-mod agent_aim;
 pub mod backstage;
 pub mod canvas;
 pub mod confined_files;
@@ -162,6 +162,9 @@ pub struct SlideApp {
     agent_live: Option<Box<agent_aim::Live>>,
     #[cfg(not(target_arch = "wasm32"))]
     agent_outcomes: Vec<agent_aim::Outcome>,
+    /// The person beside the agent in the window: their input sorted, their selection kept, their undo told
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_shared: agent_aim::Shared,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,
     palette_open: bool,

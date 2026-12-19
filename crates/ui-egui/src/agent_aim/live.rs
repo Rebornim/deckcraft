@@ -54,6 +54,9 @@ enum Kind {
 }
 
 mod more;
+mod shared;
+
+pub(crate) use shared::{Shared, answer_stopped, document, gate, handled, refuse, resume};
 
 /// The commands done through the window, and how; every other command runs as it is. Sorted by command.
 const ROUTES: &[(&str, Kind)] = &[
@@ -260,6 +263,8 @@ pub(crate) struct Live {
     selects: bool,
     /// Why it runs as it is, when it has no way through the window
     noroute: Option<String>,
+    /// Why it runs at once, without its show: its clicks would break what the person is doing
+    quiet: Option<String>,
     /// What the window's result is checked by
     check: more::Check,
     /// A command that names a slide may leave the window on it: a person goes to the slide to work on it
@@ -267,8 +272,10 @@ pub(crate) struct Live {
     /// Once the window did its part, the command runs as it is too (a slide show's keys move the show, the command
     /// the document's slide)
     after: bool,
-    /// Frames the pointer rests on a menu item, lit, before it clicks it
+    /// Frames the pointer rests on a drag's start once pressed
     dwell: u8,
+    /// Until when the pointer rests on a menu item, lit, before it clicks it (input time, seconds)
+    hover_until: f64,
     /// The step the pointer rests on
     resting: Option<usize>,
     /// Frames an item has been looked for in its list
@@ -338,13 +345,21 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     let acting = pointer::acting(ctx);
     let fresh = acting.as_ref().is_some_and(|(id, ..)| app.agent_live.as_ref().is_none_or(|live| live.id != *id));
     if fresh && let Some((id, command, params)) = acting {
-        app.agent_live = Some(Box::new(start(app, ctx, id, command, params)));
+        let mut live = start(app, ctx, id, command, params);
+        // Before each show: a command whose clicks would break what the person is doing runs at once, quietly
+        if live.noroute.is_none()
+            && let Some(why) = shared::clash(app, ctx, &live)
+        {
+            live.quiet = Some(why);
+            pointer::quiet(ctx);
+        }
+        app.agent_live = Some(Box::new(live));
     }
     let Some(mut live) = app.agent_live.take() else { return };
     if std::mem::take(&mut live.hold) {
         pointer::pause(ctx);
     }
-    if live.noroute.is_none() && step(app, ctx, &mut live) {
+    if live.noroute.is_none() && live.quiet.is_none() && step(app, ctx, &mut live) {
         app.hold_agent_scope();
     }
     app.agent_live = Some(live);
@@ -361,10 +376,12 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         tab: None,
         selects: false,
         noroute: None,
+        quiet: None,
         check: more::Check::Doc,
         lenient: false,
         after: false,
         dwell: 0,
+        hover_until: 0.0,
         resting: None,
         searching: 0,
         ui_before: None,
@@ -831,7 +848,9 @@ fn caret_now(app: &SlideApp) -> Option<Pos2> {
 
 /// The pointer's stops for the steps that have a place: a control it clicks, a point, a box it drags
 pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
-    let Some(live) = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.request.is_none()) else { return Vec::new() };
+    let Some(live) = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.quiet.is_none() && live.request.is_none()) else {
+        return Vec::new();
+    };
     let mut before = None;
     let mut out = Vec::new();
     for step in &live.steps {
@@ -883,8 +902,9 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
 /// Frames the window gets after a click or a key before the next step
 const QUIET: u8 = 3;
 
-/// Frames the pointer rests on a menu item before it clicks it (half a second), and on a drag's start once pressed
-const DWELL: u8 = 15;
+/// How long the pointer rests on a menu item before it clicks it, in seconds of real time
+const HOVER: f64 = 0.5;
+/// Frames the pointer rests on a drag's start once pressed
 const PRESS: u8 = 6;
 
 /// Does the next step when the pointer is on it; true when it gave the window input
@@ -928,13 +948,13 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         if live.resting != Some(i) {
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
             live.resting = Some(i);
-            live.dwell = DWELL;
+            live.hover_until = ctx.input(|i| i.time) + HOVER;
             pointer::pause(ctx);
             return true;
         }
-        if live.dwell > 0 {
-            live.dwell -= 1;
+        if ctx.input(|i| i.time) < live.hover_until {
             pointer::pause(ctx);
+            ctx.request_repaint();
             return false;
         }
     }
@@ -1067,6 +1087,12 @@ pub(crate) fn claim(app: &mut SlideApp, request: ControlRequest) -> Option<Contr
         return Some(request);
     }
     let Some(mut live) = app.agent_live.take() else { return Some(request) };
+    // Done at once, without its show: the person keeps their selection
+    if let Some(why) = live.quiet.take() {
+        note(app, &command, "QUIET", &why);
+        shared::keep_selection(app);
+        return Some(request);
+    }
     if let Some(why) = live.noroute.take() {
         let outcome = if matches!(command.as_str(), "show.next" | "show.previous") { "INPUT" } else { "NOROUTE" };
         note(app, &command, outcome, &why);
@@ -1121,6 +1147,8 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
         return;
     }
     let reply = if came { routed(app, &live) } else { fall_back(app, ctx, &live) };
+    let before = live.expected.as_ref().map(|expected| expected.before.doc.clone());
+    let reply = shared::told(app, &live.command, before, reply);
     if let Some(request) = live.request.take() {
         let document = crate::control::document_id(app);
         channel.settle(request, reply, document, settle_ms(ctx.global_style().animation_time));

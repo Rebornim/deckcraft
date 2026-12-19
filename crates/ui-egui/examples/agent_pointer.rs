@@ -617,6 +617,94 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// The shared-window scene: the agent's commands, with the person's own input (real input, not the agent's injected
+/// input) at set moments of them ([`person`])
+fn shared_calls() -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        // 0: the person clicks while the agent clicks: refused, the pointer shakes
+        ("shape.insert=a", json!({"preset": "rect", "rect": [100.0, 100.0, 200.0, 120.0]})),
+        // 1: the person's mouse button is held as it comes: done at once, without the show
+        ("shape.fill", json!({"ids": ["$a"], "color": "#2f7de0"})),
+        // 2: shown
+        ("shape.fill", json!({"ids": ["$a"], "color": "#e05a2f"})),
+        // 3: the person's Ctrl+Z took back the fill before it: the answer says so
+        ("shape.line", json!({"ids": ["$a"], "color": "#222222", "width": 4.0})),
+        // 4: Esc while the agent clicks: taken back, stopped
+        ("shape.insert=b", json!({"preset": "ellipse", "rect": [420.0, 120.0, 160.0, 160.0]})),
+        // 5: refused, stopped
+        ("shape.fill", json!({"ids": ["$a"], "color": "#3b9c4a"})),
+        // 6: the person said so in the chat
+        ("agent.resume", json!({})),
+        // 7: shown again
+        ("shape.insert=b", json!({"preset": "ellipse", "rect": [420.0, 120.0, 160.0, 160.0]})),
+        // 8: the person chose the View tab: the Design tab's command is done at once
+        ("design.variant", json!({"index": 1})),
+        // 9, 10: the agent reads while the person stops working on the tab; the lock goes on
+        ("slide.inspect", json!({})),
+        ("slide.inspect", json!({})),
+        // 11: locked: the person's clicks between commands and during this one are refused
+        ("shape.fill", json!({"ids": ["$b"], "color": "#7a3bd0"})),
+    ]
+}
+
+/// What the person does in the shared-window scene: after `replies` answers and `since` frames, or while the agent
+/// clicks through the command after them (`trace`)
+fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usize, trace: &str, did: &mut Vec<usize>) {
+    let mut once = |at: usize, now: bool| {
+        let first = now && !did.contains(&at);
+        if first {
+            did.push(at);
+        }
+        first
+    };
+    let click = |h: &egui_kittest::Harness<'_, Window>, at: egui::Pos2, pressed: bool| {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() });
+    };
+    let clicking = trace.contains("step Some(1)") || trace.contains("step Some(2)");
+    let clear = egui::pos2(1350.0, 800.0);
+    if once(0, replies == 0 && clicking) {
+        println!("PERSON click mid-route at {clear:?}");
+        click(h, clear, true);
+        click(h, clear, false);
+    }
+    if once(1, replies == 1 && since == 5) {
+        println!("PERSON press and hold at {clear:?}");
+        click(h, clear, true);
+    }
+    if once(2, replies == 2 && since == 3) {
+        println!("PERSON release");
+        click(h, clear, false);
+    }
+    if once(3, replies == 3 && since == 5) {
+        println!("PERSON Ctrl+Z");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    }
+    if once(4, replies == 4 && clicking) {
+        println!("PERSON Esc mid-route");
+        h.key_press(egui::Key::Escape);
+    }
+    if once(8, replies == 8 && since == 5) {
+        println!("PERSON clicks the View tab");
+        click(h, egui::pos2(704.0, 50.0), true);
+        click(h, egui::pos2(704.0, 50.0), false);
+    }
+    if once(9, replies == 9 && since == 2) {
+        println!("PERSON locks their input while the agent works");
+        h.state_mut().0.ui.agent_lock = true;
+    }
+    if once(11, replies == 11 && since == 10) {
+        println!("PERSON click between commands, locked");
+        click(h, clear, true);
+        click(h, clear, false);
+    }
+    if once(12, replies == 11 && clicking) {
+        println!("PERSON click mid-route, locked");
+        click(h, clear, true);
+        click(h, clear, false);
+    }
+}
+
 fn main() {
     let out = std::path::PathBuf::from(std::env::args().nth(1).expect("output folder"));
     let bulk = std::env::args().nth(2).as_deref() == Some("bulk");
@@ -624,6 +712,8 @@ fn main() {
     let dc6 = std::env::args().nth(2).as_deref() == Some("dc6");
     // The bulk-6 tester's 328-step tour, with its commands and values
     let tour = std::env::args().nth(2).as_deref() == Some("tour");
+    // The person and the agent sharing the window
+    let shared = std::env::args().nth(2).as_deref() == Some("shared");
     // A part of the tour, `from` to `to` (1-based): the steps before it are run on the deck at once, as it is built
     let part = |n: usize, all: usize| std::env::args().nth(n).and_then(|at| at.parse::<usize>().ok()).unwrap_or(all);
     let (from, to) = (part(3, 1).max(1), part(4, tour_calls().len()));
@@ -670,6 +760,9 @@ fn main() {
             }
             if dc6 {
                 *built6.lock().unwrap() = Some(dc6_deck(&mut app));
+            }
+            if shared {
+                app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
             }
             if tour {
                 // Steps that name a shape the window made before are left out: the part's own steps name only its own
@@ -752,10 +845,11 @@ fn main() {
         (_, Some(scene)) => dc6_calls(scene),
         _ if bulk => bulk_calls(&stars.lock().unwrap()),
         _ if tour => tour_calls().into_iter().take(to).skip(from - 1).collect(),
+        _ if shared => shared_calls(),
         _ => old,
     };
     // An agent's pace: the next command a moment after the answer (live, about two seconds from command to command)
-    let gap = if dc6 || tour { 30 } else { 0 };
+    let gap = if dc6 || tour || shared { 30 } else { 0 };
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false, gap);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
@@ -773,6 +867,8 @@ fn main() {
     let mut told = 0;
     let mut trace = String::new();
     let mut timeouts = 0;
+    // The shared-window scene's count: replies so far, frames since the last, what the person did, the agent's notices
+    let (replies, since, mut did, mut notices) = (std::cell::Cell::new(0), std::cell::Cell::new(0), Vec::new(), 0);
     let save = |frame: usize| {
         if frame.is_multiple_of(every) {
             let picture = image::DynamicImage::ImageRgba8(cell.borrow_mut().render().unwrap());
@@ -785,6 +881,10 @@ fn main() {
         || {
             let mut h = cell.borrow_mut();
             h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            if shared {
+                let now = h.state().0.agent_trace(&h.ctx);
+                person(&mut **h, replies.get(), since.get(), &now, &mut did);
+            }
             h.step();
         },
         |reply| {
@@ -793,7 +893,13 @@ fn main() {
                     timeouts += 1;
                     assert!(timeouts < 3, "{command} and the command before it timed out");
                 }
+                if let Some(notice) = reply.as_ref().ok().and_then(|reply| reply["notice"].as_str()) {
+                    println!("NOTICE f{frame:04} {command}: {notice}");
+                    notices += 1;
+                }
                 println!("REPLY f{frame:04} {command}: {}", reply.map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
+                replies.set(replies.get() + 1);
+                since.set(0);
                 let (at, _) = pointer::now_at(&cell.borrow().ctx);
                 println!("   pointer {at:?}");
                 let outcomes = cell.borrow().state().0.agent_outcomes();
@@ -809,7 +915,8 @@ fn main() {
                 println!("CHANGE f{frame:04} pointer {at:?} during the show of {acting:?}");
             }
             doc = now;
-            if dc6 || tour {
+            since.set(since.get() + 1);
+            if dc6 || tour || shared {
                 let h = cell.borrow();
                 let now = h.state().0.agent_trace(&h.ctx);
                 if now != trace {
@@ -842,8 +949,22 @@ fn main() {
     }
     notarget(&pointer::played(&h.ctx));
     let outcomes = h.state().0.agent_outcomes();
-    for kind in ["ROUTED", "NOROUTE", "MISMATCH", "INPUT"] {
+    for kind in ["ROUTED", "NOROUTE", "MISMATCH", "INPUT", "REFUSED", "QUIET", "STOPPED", "RESUMED"] {
         println!("OUTCOME {kind} {} of {}", outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count(), outcomes.len());
+    }
+    if shared {
+        let count = |kind: &str| outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count();
+        let checks = [
+            ("REFUSED mid-route, locked between and mid-route", count("REFUSED") >= 3),
+            ("QUIET with the button held and on the person's tab", count("QUIET") >= 2),
+            ("STOPPED by Esc, then refused", count("STOPPED") >= 2),
+            ("RESUMED", count("RESUMED") == 1),
+            ("NOTICE of the person's undo", notices == 1),
+            ("lock on", h.state().0.ui.agent_lock),
+        ];
+        for (check, ok) in checks {
+            println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
+        }
     }
 }
 

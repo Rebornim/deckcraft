@@ -121,6 +121,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             wrap(app.run(id, params))
         }
         "engine.commands" => ok(all_commands(app)),
+        // The person stopped the agent with Esc and said in the chat it may go on
+        #[cfg(not(target_arch = "wasm32"))]
+        craft::automation::pointer::RESUME => crate::agent_aim::resume(app, ctx),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.pointer" => {

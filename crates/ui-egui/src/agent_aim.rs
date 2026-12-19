@@ -6,7 +6,7 @@
 
 mod live;
 
-pub(crate) use live::{Live, Outcome, claim, drive, finish, trace};
+pub(crate) use live::{Live, Outcome, Shared, answer_stopped, claim, document, drive, finish, gate, handled, refuse, resume, trace};
 
 use craft::automation::pointer::{Stop, Work, aim, note, noted, now_at};
 use craft::behavior::kurbo;
@@ -80,7 +80,8 @@ fn looked_at(app: &SlideApp, ctx: &Context, command: &str) -> Option<Rect> {
     let state = app.session.active()?;
     let group = command.split('.').next().unwrap_or(command);
     let in_pane = matches!(group, "view" | "review" | "comment" | "animation" | "selection") || command == "design.applyIdea";
-    if in_pane && let Some(pane) = noted(ctx, "pane") {
+    // The part of the pane the window shows: a pane's body may reach far below the window
+    if in_pane && let Some(pane) = noted(ctx, "pane").map(|pane| pane.intersect(ctx.content_rect())).filter(|pane| pane.is_positive()) {
         return Some(pane);
     }
     if matches!(group, "slide" | "section" | "file" | "show") {

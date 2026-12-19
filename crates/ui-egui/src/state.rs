@@ -88,6 +88,9 @@ pub struct UiState {
     pub qat: Vec<qat::QatItem>,
     /// Interface language: [`crate::i18n::AUTO`] (follow the system) or a language code (`de`).
     pub language: String,
+    /// The person's own clicks and keys are refused (Esc excepted) the whole time an agent works in the window:
+    /// Preferences › AI Integrations.
+    pub agent_lock: bool,
 }
 
 impl Default for UiState {
@@ -120,6 +123,7 @@ impl Default for UiState {
             comment_focus: None,
             qat: qat::defaults(),
             language: crate::i18n::AUTO.into(),
+            agent_lock: false,
         }
     }
 }

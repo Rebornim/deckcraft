@@ -33,6 +33,8 @@ impl SlideApp {
             channel.poll_access_trees(ctx);
         }
         let roots = self.control_roots.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_aim::answer_stopped(self, ctx, &mut channel);
         while host.injected_idle() {
             // One command done through the window at a time: the next waits for its answer
             #[cfg(not(target_arch = "wasm32"))]
@@ -40,9 +42,16 @@ impl SlideApp {
                 break;
             }
             let Some(request) = channel.next_request() else { break };
+            // Stopped by the person: the agent's commands are refused until it resumes
+            #[cfg(not(target_arch = "wasm32"))]
+            let Some(request) = crate::agent_aim::refuse(self, ctx, &mut channel, request) else { continue };
             #[cfg(not(target_arch = "wasm32"))]
             let Some(request) = crate::agent_aim::claim(self, request) else { continue };
+            #[cfg(not(target_arch = "wasm32"))]
+            let before = crate::agent_aim::document(self);
             let reply = file_access::confine(roots.as_ref(), || control::handle(self, ctx, &request));
+            #[cfg(not(target_arch = "wasm32"))]
+            let reply = crate::agent_aim::handled(self, &request, before, reply);
             // The keys and clicks it queued fire their commands in later passes: they stay held to the folders.
             if let Some(roots) = &roots
                 && !host.injected_idle()

@@ -149,6 +149,8 @@ impl SlideApp {
             agent_live: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_outcomes: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_shared: Default::default(),
             autosave: None,
             notices,
             palette_open: false,
@@ -343,6 +345,9 @@ impl SlideApp {
     /// Supplies commands and root values once before the frame's first input pass.
     /// Additional layout passes read that input and apply only their own events.
     pub fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The person's own input, sorted before the agent's joins it: refused while the agent clicks, Esc always taken
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_aim::gate(self, ctx, raw);
         // Commands the keys and clicks an agent queued fire here, held to its folders.
         let roots = self.agent_scope();
         deckcraft_engine::file_access::confine(roots.as_ref(), || self.input_pass(ctx, raw));

@@ -36,9 +36,16 @@ pub fn start(dir: &Path, method: &'static str, key: &'static str, calls: Vec<(&'
     let (go, wait) = channel::<()>();
     let left = calls.len();
     let dir = dir.to_path_buf();
-    // A command named `batch` sends its params as one `command.batch`.
+    // A command named `batch` sends its params as one `command.batch`; one about the agent itself (`agent.resume`) is
+    // its own method
     let call = move |client: &mut automation::client::ControlClient, command: &str, params: Value| {
-        if command == "batch" { client.call("command.batch", params) } else { client.call(method, json!({key: command, "params": params})) }
+        if command == "batch" {
+            client.call("command.batch", params)
+        } else if command.starts_with("agent.") {
+            client.call(command, params)
+        } else {
+            client.call(method, json!({key: command, "params": params}))
+        }
     };
     // `command=NAME` keeps the answer's `id` as `$NAME` for the calls after it; `$title` and `$body` are the current
     // slide's placeholders, read with `slide.inspect` as an agent does
