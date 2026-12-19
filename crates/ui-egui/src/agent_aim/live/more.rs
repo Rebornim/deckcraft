@@ -2087,7 +2087,8 @@ fn design(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Pla
                 out.push(Step::click(At::InPane("Apply to All".to_owned(), 0)));
             }
         }
-        "design.background" if only(p, &["style"]) => {
+        // The gallery's style goes on every slide: a style for one slide has no way through it
+        "design.background" if only(p, &["style", "all"]) && p.get("all").and_then(Value::as_bool) == Some(true) => {
             out.extend(tab(app, "Design"));
             out.extend([click("Background Styles"), item(format!("Style {}", p.get("style")?.as_u64()?))]);
         }
