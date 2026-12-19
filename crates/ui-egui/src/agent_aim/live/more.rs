@@ -2353,12 +2353,12 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             match spot {
                 Spot::Centre => match grab(app, id) {
                     None => shape(app, id).map(|rect| point(rect.center())),
-                    Some((dx, dy)) => slide_point(now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy),
+                    Some((dx, dy)) => slide_point(now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy).filter(|rect| rect.center().is_finite()),
                 },
                 Spot::Handle(k) => handle(app, id, *k).map(point),
                 Spot::MovedTo(x, y) => {
                     let (dx, dy) = grab(app, id).unwrap_or_default();
-                    slide_point(x + now.w / 2.0 + dx, y + now.h / 2.0 + dy)
+                    slide_point(x + now.w / 2.0 + dx, y + now.h / 2.0 + dy).filter(|rect| rect.center().is_finite())
                 }
                 Spot::Wide(w) => slide_point(now.x + w, now.y + now.h),
                 Spot::Sized(w, h) => slide_point(now.x + w, now.y + h),
@@ -2480,6 +2480,9 @@ pub(super) fn shape_point(app: &SlideApp, id: ShapeId) -> Option<Rect> {
     let Some((dx, dy)) = grab(app, id) else { return shape(app, id).map(|rect| Rect::from_center_size(rect.center(), Vec2::ZERO)) };
     let now = xfrm(app, id)?;
     let (x, y) = (now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy);
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
     on_screen(app, x, y, 0.0, 0.0).map(|rect| Rect::from_center_size(rect.center(), Vec2::ZERO)).or_else(|| on_point(app, x, y))
 }
 
@@ -2528,5 +2531,23 @@ fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
             }
         }
     }
-    None
+    // A thin outline (an icon's stroke): the point of it nearest the centre that a press takes, looked for finely
+    let mut best: Option<(f64, f64, f64)> = None;
+    for gy in -24..=24i32 {
+        for gx in -24..=24i32 {
+            let (dx, dy) = (f64::from(gx) * now.w / 50.0, f64::from(gy) * now.h / 50.0);
+            let at = deckcraft_engine::geom::Point::new(cx + dx, cy + dy);
+            let near = |ox: f64, oy: f64| {
+                app.session.press_hit(deckcraft_engine::geom::Point::new(at.x + ox, at.y + oy), 0.0).is_some_and(|hit| hit_id(&hit) == id)
+            };
+            if near(0.0, 0.0) && (near(-1.0, 0.0) || near(1.0, 0.0)) && (near(0.0, -1.0) || near(0.0, 1.0)) {
+                let d = dx.hypot(dy);
+                if best.is_none_or(|(b, ..)| d < b) {
+                    best = Some((d, dx, dy));
+                }
+            }
+        }
+    }
+    // Nowhere a press takes it: a press anywhere would take what is behind it, so the way is not made at all
+    best.map(|(_, dx, dy)| (dx, dy)).or(Some((f64::NAN, f64::NAN)))
 }
