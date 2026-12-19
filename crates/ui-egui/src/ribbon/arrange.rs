@@ -90,7 +90,7 @@ pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
 
 /// Align to Slide or to the selected objects, as in PowerPoint: one object aligns to the slide and
 /// several to each other, unless the other choice was ticked for this same selection.
-fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) -> bool {
+pub(crate) fn align_to_slide(choice: Option<&(Vec<ShapeId>, bool)>, selection: &[ShapeId]) -> bool {
     match choice {
         Some((ids, to_slide)) if ids.as_slice() == selection => *to_slide,
         _ => selection.len() < 2,

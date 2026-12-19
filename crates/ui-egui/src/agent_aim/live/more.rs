@@ -95,6 +95,7 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
         "text.edit" => has("cell") || has("notes"),
         "transition.set" => has("option") || has("duration"),
         "edit.select" | "shape.fill" | "shape.line" | "table.borders" => true,
+        "arrange.align" | "arrange.distribute" => has("to"),
         _ => false,
     }
 }
@@ -646,6 +647,11 @@ fn open_pane(app: &SlideApp, out: &mut Vec<Step>, pane: &str) -> Option<()> {
     if app.ui.pane.as_deref() == Some(pane) {
         return Some(());
     }
+    // The Format pane from the selected object's own menu, whichever tab its kind brings (Shape or Picture Format)
+    if pane == "format" && !app.session.active()?.selection.shapes.is_empty() {
+        out.extend([Step::context(At::Sel(Spot::Centre)), item("Format Shape…")]);
+        return Some(());
+    }
     let (tab_name, button) = pane_button(pane)?;
     out.extend(tab(app, tab_name));
     out.push(click(button));
@@ -724,17 +730,16 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "view.pane" => {
             let pane = p.get("pane").and_then(Value::as_str);
             let mut out = Vec::new();
+            // The pane already shows: the pointer goes to the button that shows it and leaves it as it is
+            if pane.map(str::to_owned) == app.ui.pane {
+                let (tab_name, button) = pane_button(pane?).filter(|(_, button)| *button != "Format Pane")?;
+                out.extend(tab(app, tab_name));
+                out.push(Step::new(At::Named(button.to_owned(), Find::First), Do::Look));
+                return Plan::ui(out, Check::Pane(pane.map(str::to_owned)));
+            }
             match pane {
                 Some(pane) => open_pane(app, &mut out, pane)?,
                 None => out.push(Step::click(At::InPane("Close".to_owned(), 0))),
-            }
-            // The pane already shows (or none does): the pointer goes to its control and leaves it as it is
-            if pane.map(str::to_owned) == app.ui.pane {
-                let last = out.last_mut()?;
-                last.act = Do::Look;
-                if pane.is_none() {
-                    return None;
-                }
             }
             Plan::ui(out, Check::Pane(pane.map(str::to_owned)))
         }
@@ -1062,6 +1067,35 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             };
             out.extend(home_unless(app, &[]));
             out.extend([Step::click(At::Named("Arrange".to_owned(), Find::First)), item(entry)]);
+        }
+        // Align's choice of the slide or the selected objects first, when it is not the one the command asks for
+        "arrange.align" | "arrange.distribute" if only(p, &["edge", "dir", "to"]) => {
+            let want = match text("to")? {
+                "slide" => true,
+                "selection" => false,
+                _ => return None,
+            };
+            let ids = if named(p).is_empty() { app.session.active()?.selection.shapes.clone() } else { named(p) };
+            let entry = if command == "arrange.align" {
+                let rows = [
+                    ("left", "Align Left"),
+                    ("center", "Align Center"),
+                    ("right", "Align Right"),
+                    ("top", "Align Top"),
+                    ("middle", "Align Middle"),
+                    ("bottom", "Align Bottom"),
+                ];
+                rows.iter().find(|(id, _)| Some(*id) == text("edge"))?.1
+            } else if text("dir") == Some("vertical") {
+                "Distribute Vertically"
+            } else {
+                "Distribute Horizontally"
+            };
+            out.extend(tab(app, "Shape Format"));
+            if crate::ribbon::align_to_slide(app.align_to.as_ref(), &ids) != want {
+                out.extend([click("Align"), item(if want { "Align to Slide" } else { "Align Selected Objects" })]);
+            }
+            out.extend([click("Align"), item(entry)]);
         }
         // Edit Shape's Smooth Corners box, under its shapes
         "shape.smoothCorners" if only(p, &["smoothing"]) => {

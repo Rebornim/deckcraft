@@ -38,6 +38,7 @@ mod transitions;
 mod view;
 
 use animations::animations;
+pub(crate) use arrange::align_to_slide;
 use chart::chart_design;
 use design::design;
 pub use design::paint_theme_tile;

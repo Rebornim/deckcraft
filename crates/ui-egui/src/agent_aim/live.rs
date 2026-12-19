@@ -379,11 +379,14 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
 /// the pointer on that shape, where their keys show: only the keys a way starts with, before a click changes what is
 /// selected
 fn keys_on_shape(app: &SlideApp, live: &mut Live) {
-    let Some(state) = app.session.active() else { return };
+    let Some(state) = app.session.active().filter(|_| app.show.is_none()) else { return };
     let editing = state.selection.text.as_ref().filter(|text| !text.notes).map(|text| text.shape);
     let Some(id) = editing.or_else(|| state.selection.shapes.first().copied()) else { return };
     for step in live.steps.iter_mut().take_while(|step| matches!(step.act, Do::Key(..))) {
-        let on_shape = matches!(step.act, Do::Key(Key::Escape | Key::Delete | Key::A | Key::C | Key::X | Key::D, ..));
+        // The arrows nudge a shape, but move the caret in its text
+        let arrow = matches!(step.act, Do::Key(Key::Left | Key::Right | Key::Up | Key::Down, ..));
+        let on_shape = matches!(step.act, Do::Key(Key::Escape | Key::Delete | Key::A | Key::C | Key::X | Key::D, ..))
+            || (arrow && state.selection.text.is_none());
         if on_shape && matches!(step.at, At::Here) {
             step.at = At::Shape(id);
         }
@@ -918,7 +921,13 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             (_, None) => Some(Stop::Later(name_of(&step.at))),
         };
         before = found.or(step.rect).or(before);
-        out.extend(stop);
+        // A double or triple click rings two or three times where it clicks
+        let rings = match step.act {
+            Do::Double => 2,
+            Do::Triple => 3,
+            _ => 1,
+        };
+        out.extend(std::iter::repeat_n(stop, rings).flatten());
     }
     out
 }
@@ -1073,8 +1082,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         // A key on a shape is pressed once the pointer is on it
         Do::Key(..) if rect.is_some_and(|rect| !landed(ctx, rect.center())) => None,
         Do::Key(key, mods, _) => {
-            // Esc on the slide is the slide's: a ribbon button the last click left focused does not take it
-            if key == Key::Escape
+            // Esc and the arrows on the slide are the slide's: a ribbon button the last click left focused does not take
+            // them
+            if matches!(key, Key::Escape | Key::Left | Key::Right | Key::Up | Key::Down)
                 && matches!(live.steps[i].at, At::Shape(_))
                 && let Some(focused) = ctx.memory(|memory| memory.focused())
             {
