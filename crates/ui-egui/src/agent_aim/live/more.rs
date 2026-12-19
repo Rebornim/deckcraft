@@ -1812,11 +1812,18 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                 Some(at) => slide.animations.get(at)?,
                 None => slide.animations.iter().find(|anim| state.selection.shapes.first() == Some(&anim.shape))?,
             };
-            let first = slide.animations.iter().position(|anim| anim.shape == effect.shape)?;
-            if index.is_some_and(|at| at != first) {
-                return None;
+            // One effect of a shape with several is picked in the pane first, so the boxes change it alone
+            let several = slide.animations.iter().filter(|anim| anim.shape == effect.shape).count() > 1;
+            match index.filter(|_| several) {
+                Some(at) => {
+                    let nth = slide.animations.iter().take(at).filter(|anim| anim.shape == effect.shape).count();
+                    let name = state.shape(effect.shape)?.name.clone();
+                    out = Vec::new();
+                    open_pane(app, &mut out, "animation")?;
+                    out.push(Step::click(At::InPane(name, nth)));
+                }
+                None => out = select_one(app, effect.shape),
             }
-            out = select_one(app, effect.shape);
             out.extend(tab(app, "Animations"));
             if let Some(start) = text("start") {
                 let shown = match start {

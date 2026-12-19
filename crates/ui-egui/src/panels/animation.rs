@@ -27,6 +27,13 @@ pub struct AnimPaneState {
     picked: Option<(u64, usize, usize)>,
 }
 
+impl AnimPaneState {
+    /// The effect picked in the pane, when it is on slide `slide` of the document `uid`
+    pub(crate) fn picked_on(&self, uid: u64, slide: usize) -> Option<usize> {
+        self.picked.filter(|&(doc, at, _)| doc == uid && at == slide).map(|(_, _, i)| i)
+    }
+}
+
 struct Rows {
     names: Vec<String>,
     clicks: Vec<String>,

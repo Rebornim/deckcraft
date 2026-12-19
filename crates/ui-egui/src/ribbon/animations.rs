@@ -19,8 +19,13 @@ use serde_json::json;
 /// Opens the animation controls for the selected shape.
 pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let has_sel = app.session.active().is_some_and(|d| !d.selection.shapes.is_empty());
+    // The effect picked in the pane, when it is one of the selected shape's; else the shape's first effect
+    let picked = picked_effect(app);
     let cur = app.session.active().and_then(|d| {
         let slide = d.current_slide()?;
+        if let Some(at) = picked {
+            return slide.animations.get(at).cloned();
+        }
         let id = d.selection.shapes.first()?;
         slide.animations.iter().find(|a| a.shape == *id).cloned()
     });
@@ -207,13 +212,26 @@ pub(crate) fn animations(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
 }
 
+/// The index of the effect picked in the Animation pane, when it is on the slide shown and is one of a selected
+/// shape's: the Timing boxes then change that effect alone
+fn picked_effect(app: &SlideApp) -> Option<usize> {
+    let d = app.session.active()?;
+    let at = app.anim_pane.picked_on(d.uid, d.selection.slide)?;
+    let effect = d.current_slide()?.animations.get(at)?;
+    d.selection.shapes.contains(&effect.shape).then_some(at)
+}
+
 /// The Timing group's labelled Start, Duration and Delay fields over the current animation `cur`.
 fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animation>, starts: &[Entry<String>], start: &str) {
     let mut field = Field::new(tl!("Start")).id_salt("start").show(ui, |ui, _| {
         Select::new(tl!("Start"), Bind::given(start.to_owned()), starts).enabled(cur.is_some()).show(ui).events.committed().cloned()
     });
     if let Some(start) = field.settle(|_, value| value.take()).flatten() {
-        let _ = app.run("animation.timing", json!({"start": start}));
+        let mut params = json!({"start": start});
+        if let Some(at) = picked_effect(app) {
+            params["index"] = json!(at);
+        }
+        let _ = app.run("animation.timing", params);
     }
     for (label, key, seconds) in [
         ("Duration", "duration", cur.map(|c| c.duration_ms as f64 / 1000.0).unwrap_or(0.5)),
@@ -235,7 +253,11 @@ fn timing(app: &mut SlideApp, ui: &mut Ui, cur: Option<&deckcraft_model::Animati
                 .flatten()
         });
         if let Some(seconds) = field.settle(|_, value| value.take()).flatten() {
-            let _ = app.run("animation.timing", json!({(key): (seconds * 1000.0).round() as u64}));
+            let mut params = json!({(key): (seconds * 1000.0).round() as u64});
+            if let Some(at) = picked_effect(app) {
+                params["index"] = json!(at);
+            }
+            let _ = app.run("animation.timing", params);
         }
     }
 }

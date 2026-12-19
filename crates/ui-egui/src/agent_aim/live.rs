@@ -282,6 +282,8 @@ pub(crate) struct Live {
     resting: Option<usize>,
     /// Until when a value just typed stays in its field before the next step (input time, seconds)
     shown_until: f64,
+    /// Where and when the last click was given: a press there right after it would count as its second click
+    clicked_at: Option<(Pos2, f64)>,
     /// The step whose place the pointer is on
     on_step: Option<usize>,
     /// Frames an item has been looked for in its list
@@ -412,6 +414,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         hover_until: 0.0,
         resting: None,
         shown_until: 0.0,
+        clicked_at: None,
         on_step: None,
         searching: 0,
         ui_before: None,
@@ -975,6 +978,8 @@ const QUIET: u8 = 3;
 
 /// How long the pointer rests on a menu item before it clicks it, in seconds of real time
 const HOVER: f64 = 0.5;
+/// How long after a click a press at the same spot would still count as its second click, in seconds
+const DOUBLE_CLICK: f64 = 0.45;
 /// How long the pointer rests on another pick (a dialog's button, a way's last click) before it clicks it
 const PICK: f64 = 0.3;
 /// How long a short value just typed is held in its field before the next step, in seconds of real time
@@ -1051,6 +1056,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     let given = match act {
         Do::Click(mods) => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
+            live.clicked_at = Some((at, ctx.input(|i| i.time)));
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
@@ -1112,6 +1118,15 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
 fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2, to: Pos2, ending: bool) -> Option<()> {
     let at = now_at(ctx).0;
     if !live.pressed {
+        // A press where a click was just given would make the two one double click: it waits out the double click
+        if let Some((spot, when)) = live.clicked_at
+            && spot.distance(from) < 8.0
+            && ctx.input(|i| i.time) < when + DOUBLE_CLICK
+        {
+            pointer::pause(ctx);
+            ctx.request_repaint();
+            return None;
+        }
         // The pointer may be a hair past the corner by the frame it gets there
         let on_the_way = at.is_some_and(|at| landed(ctx, from) || along(from, to, at));
         on_the_way.then(|| {
