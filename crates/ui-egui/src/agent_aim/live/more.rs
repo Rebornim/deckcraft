@@ -2363,15 +2363,18 @@ fn dialog_field(ctx: &Context) -> Option<Rect> {
 fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
     let now = xfrm(app, id)?;
     let (cx, cy) = (now.x + now.w / 2.0, now.y + now.h / 2.0);
+    // The point and the points around it are all the shape's: a press a hair off still takes it, not what is behind
     let ours = |dx: f64, dy: f64| {
-        let at = deckcraft_engine::geom::Point::new(cx + dx, cy + dy);
-        matches!(app.session.hit_test(at, 0.0), Some(deckcraft_engine::tools::Hit::Shape { id: hit, .. }) if hit == id)
+        [(0.0, 0.0), (-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)].iter().all(|(ox, oy)| {
+            let at = deckcraft_engine::geom::Point::new(cx + dx + ox, cy + dy + oy);
+            matches!(app.session.hit_test(at, 0.0), Some(deckcraft_engine::tools::Hit::Shape { id: hit, .. }) if hit == id)
+        })
     };
     if ours(0.0, 0.0) {
         return None;
     }
-    for ring in 1..=8u8 {
-        let r = f64::from(ring) / 18.0;
+    for ring in 1..=16u8 {
+        let r = f64::from(ring) / 34.0;
         for k in 0..16u8 {
             let a = f64::from(k) * std::f64::consts::TAU / 16.0;
             let (dx, dy) = (a.cos() * now.w * r, a.sin() * now.h * r);

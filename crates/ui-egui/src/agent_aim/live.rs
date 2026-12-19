@@ -975,8 +975,10 @@ const QUIET: u8 = 3;
 
 /// How long the pointer rests on a menu item before it clicks it, in seconds of real time
 const HOVER: f64 = 0.5;
+/// How long the pointer rests on another pick (a dialog's button, a way's last click) before it clicks it
+const PICK: f64 = 0.3;
 /// How long a short value just typed is held in its field before the next step, in seconds of real time
-const SHOWN: f64 = 0.45;
+const SHOWN: f64 = 0.4;
 /// Frames the pointer rests on a drag's start once pressed
 const PRESS: u8 = 6;
 
@@ -1034,7 +1036,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         if live.resting != Some(i) {
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
             live.resting = Some(i);
-            live.hover_until = ctx.input(|i| i.time) + HOVER;
+            // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment
+            let rest = if matches!(live.steps[i].at, At::Item(_)) { HOVER } else { PICK };
+            live.hover_until = ctx.input(|i| i.time) + rest;
             pointer::pause(ctx);
             return true;
         }

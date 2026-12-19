@@ -32,6 +32,7 @@ pub(crate) fn open(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost, pa
         })
         .collect();
     let default_tab = params["defaultTab"].as_f64().unwrap_or(72.0) as f32;
+    app.dialogs.tabs_default = Some(default_tab);
     Ok(Some(
         host.open(
             TabStopsDialog::new(stops, default_tab)
@@ -78,7 +79,12 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
             }})
         })
         .collect();
-    let result = app.run("format.tabs", json!({"set": set, "defaultTab": answer.default_interval})).map(|_| ());
+    // The default interval goes with the stops only when it was changed, so OK keeps a paragraph's own (unset) one
+    let mut params = json!({"set": set});
+    if app.dialogs.tabs_default.is_none_or(|began| (began - answer.default_interval).abs() > 0.01) {
+        params["defaultTab"] = json!(answer.default_interval);
+    }
+    let result = app.run("format.tabs", params).map(|_| ());
     if let Some(dialog) = host.get_mut::<TabStopsDialog>() {
         dialog.answer_ok(result.map_err(Into::into));
     }
