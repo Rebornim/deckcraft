@@ -128,6 +128,8 @@ enum Find {
     Near(Option<Rect>),
     /// The lowest one, never a tab
     Lowest,
+    /// The highest one, never a tab: the ribbon's, not a pane's of the same name
+    Highest,
 }
 
 /// A menu, gallery, pane or dialog the pointer opens for a command, and the item it clicks in it
@@ -298,6 +300,9 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
     }
     if how == Find::Lowest {
         found.sort_by(|a, b| b.0.top().total_cmp(&a.0.top()));
+    }
+    if how == Find::Highest {
+        found.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
     }
     if matches!(how, Find::First | Find::Near(_)) {
         // The item itself, not a row or a panel that carries its name too

@@ -884,6 +884,9 @@ fn field(ctx: &Context, name: &str, how: Find, role: craft::ui::contract::Role) 
     if how == Find::Lowest {
         found.sort_by(|a, b| b.top().total_cmp(&a.top()));
     }
+    if how == Find::Highest {
+        found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    }
     // A number box is a spin button, not a text box
     if found.is_empty() && role == craft::ui::contract::Role::TEXT_INPUT {
         return field(ctx, name, how, craft::ui::contract::Role::SPIN_BUTTON);

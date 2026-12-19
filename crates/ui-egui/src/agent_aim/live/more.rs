@@ -1443,7 +1443,7 @@ fn by_hand(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.extend(tab(app, "Shape Format"));
             for (value, now, field_name) in [(h, x.h, "Height"), (w, x.w, "Width")] {
                 if (value - now).abs() > 0.01 {
-                    typed_field(&mut out, At::Field(field_name.to_owned(), Find::First), &points(value), true);
+                    typed_field(&mut out, At::Field(field_name.to_owned(), Find::Highest), &points(value), true);
                 }
             }
         } else {
@@ -2414,7 +2414,9 @@ fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
             app.session.hit_test(at, 0.0).is_some_and(|hit| hit_id(&hit) == id)
         })
     };
-    if ours(0.0, 0.0) {
+    // Only another shape over the centre moves the grab: a centre nothing covers is the shape's own
+    let centre = app.session.hit_test(deckcraft_engine::geom::Point::new(cx, cy), 0.0);
+    if centre.as_ref().is_none_or(|hit| hit_id(hit) == id) || ours(0.0, 0.0) {
         return None;
     }
     for ring in 1..=16u8 {
