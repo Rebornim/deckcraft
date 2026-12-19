@@ -984,7 +984,7 @@ const HOVER: f64 = 0.5;
 /// How long after a click a press at the same spot would still count as its second click, in seconds
 const DOUBLE_CLICK: f64 = 0.45;
 /// How long the pointer rests on another pick (a dialog's button, a way's last click) before it clicks it
-const PICK: f64 = 0.3;
+const PICK: f64 = 0.15;
 /// How long a short value just typed is held in its field before the next step, in seconds of real time
 const SHOWN: f64 = 0.4;
 /// Frames the pointer rests on a drag's start once pressed
