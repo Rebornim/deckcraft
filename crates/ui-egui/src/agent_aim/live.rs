@@ -1041,6 +1041,32 @@ fn stop_after(live: &Live, i: usize) -> usize {
         .sum()
 }
 
+/// Holds the pointer's show while the window has not taken step `i`
+fn hold_for(ctx: &Context, live: &mut Live, i: usize) {
+    // The pointer stays on a click's place until the window was given the click: it never goes on ahead of the window
+    // nor, while it drags, goes on to the next place before the drag is let go. A step the window never takes holds it
+    // a few seconds at most.
+    let clicks = matches!(live.steps[i].act, Do::Click(_) | Do::Double | Do::Triple | Do::Context | Do::Look);
+    let drags = matches!(live.steps[i].act, Do::Drag | Do::DragTo(_));
+    let stop = pointer::stop_now(ctx);
+    let own = stop.is_some_and(|now| now + 1 == stop_after(live, i))
+        && (drags || (clicks && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center()))));
+    let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
+    if own || ahead {
+        let now = ctx.input(|input| input.time);
+        let since = match live.held_on {
+            Some((step, since)) if step == i => since,
+            _ => {
+                live.held_on = Some((i, now));
+                now
+            }
+        };
+        if now - since < HELD_AT_MOST {
+            pointer::pause(ctx);
+        }
+    }
+}
+
 /// Does the next step when the pointer is on it; true when it gave the window input
 fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // Where each step is now, so an item is found below the opener the pointer clicked
@@ -1062,28 +1088,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         before = step.rect.or(before);
     }
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
-    // The pointer stays on a click's place until the window was given the click: it never goes on ahead of the window
-    // nor, while it drags, goes on to the next place before the drag is let go. A step the window never takes holds it
-    // a few seconds at most.
-    let clicks = matches!(live.steps[i].act, Do::Click(_) | Do::Double | Do::Triple | Do::Context | Do::Look);
-    let drags = matches!(live.steps[i].act, Do::Drag | Do::DragTo(_));
-    let stop = pointer::stop_now(ctx);
-    let own = stop.is_some_and(|now| now + 1 == stop_after(live, i))
-        && (drags || clicks && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center())));
-    let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
-    if own || ahead {
-        let now = ctx.input(|input| input.time);
-        let since = match live.held_on {
-            Some((step, since)) if step == i => since,
-            _ => {
-                live.held_on = Some((i, now));
-                now
-            }
-        };
-        if now - since < HELD_AT_MOST {
-            pointer::pause(ctx);
-        }
-    }
+    hold_for(ctx, live, i);
     // The window takes a click or a key in the frames after it: what it opens shows, a text box takes the caret
     if live.quiet > 0 {
         live.quiet -= 1;
