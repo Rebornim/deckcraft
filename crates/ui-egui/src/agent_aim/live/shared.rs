@@ -34,6 +34,8 @@ pub(crate) struct Shared {
     /// The ribbon tab as last seen, and the one the person chose themselves: the agent does not take them from it
     tab: String,
     chosen: Option<String>,
+    /// A menu or dialog is open, and the person opened it (one the agent's clicks or the app opened is not theirs)
+    popup: Option<bool>,
     /// The person's selection, kept across a command done without its show
     kept: Option<Selection>,
     /// The request of a command the person stopped once its show was over, answered with the stop
@@ -66,6 +68,13 @@ pub(crate) fn gate(app: &mut SlideApp, ctx: &Context, raw: &mut egui::RawInput) 
         shared.chosen = theirs.then(|| app.ui.tab.clone());
         shared.tab.clone_from(&app.ui.tab);
     }
+    // A menu or dialog the person's own click or key opened is theirs
+    let open = overlay::any_open(ctx, OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some();
+    shared.popup = match (open, shared.popup) {
+        (false, _) => None,
+        (true, Some(theirs)) => Some(theirs),
+        (true, None) => Some(!routing && shared.pressed.is_some_and(|at| now - at < CHOSE)),
+    };
     // The person's undo took back the agent's change: the document it left is the next redo
     let undone = shared.last.as_ref().is_some_and(|(_, doc)| {
         app.session.active().is_some_and(|state| state.history.redo.last().is_some_and(|entry| Arc::ptr_eq(&entry.doc, doc)))
@@ -90,7 +99,7 @@ pub(super) fn clash(app: &SlideApp, ctx: &Context, live: &Live) -> Option<String
     if in_text && shared.person.typed.is_some_and(|since| since < TYPING) {
         return Some("the person is typing in a text field".to_owned());
     }
-    if overlay::any_open(ctx, OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some() {
+    if shared.popup == Some(true) {
         return Some("the person has a menu or dialog open".to_owned());
     }
     // The person chose the tab they are on and works there: the agent does not switch them to another
