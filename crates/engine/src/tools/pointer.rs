@@ -17,6 +17,12 @@ impl Session {
         self.hit_test_with_transform(p, tol, true)
     }
 
+    /// What a press at `p` on the slide takes, as the canvas presses: its own frame handles aside, a selected shape's
+    /// box does not count, only what is drawn there.
+    pub fn press_hit(&self, p: Point, tol: f64) -> Option<Hit> {
+        self.hit_test_with_transform(p, tol, false)
+    }
+
     fn hit_test_with_transform(&self, p: Point, tol: f64, transform: bool) -> Option<Hit> {
         let st = self.active()?;
         // In Edit Points, the edited shape's vertices come first.

@@ -2499,11 +2499,11 @@ fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
     let ours = |dx: f64, dy: f64| {
         [(0.0, 0.0), (-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)].iter().all(|(ox, oy)| {
             let at = deckcraft_engine::geom::Point::new(cx + dx + ox, cy + dy + oy);
-            app.session.hit_test(at, 0.0).is_some_and(|hit| hit_id(&hit) == id)
+            app.session.press_hit(at, 0.0).is_some_and(|hit| hit_id(&hit) == id)
         })
     };
     // Only another shape over the centre moves the grab: a centre nothing covers is the shape's own
-    let centre = app.session.hit_test(deckcraft_engine::geom::Point::new(cx, cy), 0.0);
+    let centre = app.session.press_hit(deckcraft_engine::geom::Point::new(cx, cy), 0.0);
     if centre.as_ref().is_none_or(|hit| hit_id(hit) == id) || ours(0.0, 0.0) {
         return None;
     }
