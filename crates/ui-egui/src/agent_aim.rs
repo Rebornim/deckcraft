@@ -53,14 +53,14 @@ const DIRECT: &[&str] = &[
 /// Tells the agent pointer where the command it shows works now: the steps of its way through the window. A command
 /// with none leaves the pointer where it is.
 pub(crate) fn point(app: &SlideApp, ctx: &Context) {
-    aim(ctx, |command, _, ran| {
+    aim(ctx, |command, params, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
         let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), ..Work::default() };
         if ran {
             // A command with no way through the window: the pointer, which clicked nothing, looks at what it changed
             let unrouted = app.agent_outcomes.last().is_some_and(|last| last.outcome == "NOROUTE" && last.command == command);
             if unrouted && app.show.is_none() {
-                work.changed = looked_at(app, ctx, command).into_iter().collect();
+                work.changed = looked_at(app, ctx, command, params).into_iter().collect();
             }
             return Some(work);
         }
@@ -76,7 +76,7 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
 
 /// What a command with no way through the window changed, for the pointer to look at: the pane it works in, the
 /// slide's thumbnail for slide work, the selected shapes, else the slide
-fn looked_at(app: &SlideApp, ctx: &Context, command: &str) -> Option<Rect> {
+fn looked_at(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Rect> {
     let state = app.session.active()?;
     let group = command.split('.').next().unwrap_or(command);
     let in_pane = matches!(group, "view" | "review" | "comment" | "animation" | "selection") || command == "design.applyIdea";
@@ -84,8 +84,14 @@ fn looked_at(app: &SlideApp, ctx: &Context, command: &str) -> Option<Rect> {
     if in_pane && let Some(pane) = noted(ctx, "pane").map(|pane| pane.intersect(ctx.content_rect())).filter(|pane| pane.is_positive()) {
         return Some(pane);
     }
+    // The shapes the command names, where they are; else the slide it names
+    let named: Vec<Rect> = named(params).into_iter().filter_map(|id| shape(app, id)).collect();
+    if let Some((first, rest)) = named.split_first() {
+        return Some(rest.iter().fold(*first, |all, rect| all.union(*rect)));
+    }
     if matches!(group, "slide" | "section" | "file" | "show") {
-        return thumb(app, ctx, None).or_else(|| app.slide_rect());
+        let index = ["slide", "index", "from"].iter().find_map(|key| params.get(*key).and_then(Value::as_u64)).map(|at| at as usize);
+        return thumb(app, ctx, index).or_else(|| thumb(app, ctx, None)).or_else(|| app.slide_rect());
     }
     let shapes: Vec<Rect> = state.selection.shapes.iter().filter_map(|id| shape(app, *id)).collect();
     match shapes.split_first() {

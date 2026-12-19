@@ -352,6 +352,9 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
         {
             live.hushed = Some(why);
             pointer::quiet(ctx);
+        } else if live.noroute.is_none() {
+            // A menu the agent's last route left open closes before this one starts (one the person opened is a clash)
+            craft::ui::runtime::overlay::close_popups(ctx);
         }
         app.agent_live = Some(Box::new(live));
     }
@@ -450,6 +453,9 @@ fn person_does(kind: Kind, command: &str, params: &Value) -> Vec<(String, Value)
 fn dry_run(app: &mut SlideApp, chain: &[(String, Value)]) -> Result<Expected, String> {
     let before = app.session.active().ok_or("no presentation is open")?.clone();
     let (requests, journal) = (app.session.ui_requests.len(), app.session.journal.len());
+    // The Format Painter's pick is the session's, not the presentation's: the trial run must not arm it, or the
+    // window's own click would turn it off again
+    let painter = app.session.painter.clone();
     let mut reply = Err("nothing to run".to_owned());
     for (i, (command, params)) in chain.iter().enumerate() {
         let done = app.session.execute(command, params).map_err(|e| e.to_string());
@@ -468,6 +474,7 @@ fn dry_run(app: &mut SlideApp, chain: &[(String, Value)]) -> Result<Expected, St
     }
     app.session.ui_requests.truncate(requests);
     app.session.journal.truncate(journal);
+    app.session.painter = painter;
     let (doc, slide, shapes) = after.ok_or("no presentation is open")?;
     Ok(Expected { before, doc, slide, shapes, reply: reply? })
 }
@@ -904,7 +911,8 @@ fn name_of(at: &At) -> String {
 /// The keys the step being worked shows beside the pointer
 pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     let live = app.agent_live.as_ref()?;
-    let step = live.steps.iter().find(|step| !step.done)?;
+    // A key pressed before the pointer asked (a route that is one key) still shows once the route is done
+    let step = live.steps.iter().find(|step| !step.done).or_else(|| live.steps.iter().rev().find(|step| matches!(step.act, Do::Key(..))))?;
     match &step.act {
         Do::Key(_, _, shown) => Some(Keys::brief(*shown)),
         Do::Click(mods) if mods.shift => Some(Keys::brief("Shift")),
@@ -956,8 +964,11 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     if rect.is_some() {
         live.searching = 0;
     }
-    // A menu's item: the pointer rests on it, lit, before it clicks it
-    let rests = matches!(live.steps[i].at, At::Item(_)) && matches!(act, Do::Click(_));
+    // The pick: a menu's or gallery's item, a dialog's button, the last click: the pointer rests on it, lit, before it
+    // clicks it, so the choice shows while its menu is still drawn
+    let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some();
+    let last = live.steps.iter().skip(i + 1).all(|step| step.done);
+    let rests = matches!(act, Do::Click(_)) && (matches!(live.steps[i].at, At::Item(_)) || open || last);
     if rests && let Some(at) = rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
         if live.resting != Some(i) {
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
