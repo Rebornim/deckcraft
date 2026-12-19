@@ -655,7 +655,7 @@ fn colour(app: &SlideApp, command: &str, params: &Value, opener: &str) -> Option
     let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
     match standard {
         Some((_, name)) => out.push(Step::click(At::Item((*name).to_owned()))),
-        None => typed_field(&mut out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+        None => hex_field(&mut out, &color),
     }
     Some(out)
 }
@@ -669,6 +669,14 @@ fn typed_field(out: &mut Vec<Step>, at: At, text: &str, enter: bool) {
     if enter {
         out.push(Step::key(Key::Enter, Mods::default(), "Enter"));
     }
+}
+
+/// A colour's hex box, in a colour menu: three clicks take its old text (Ctrl+A there would reach the window and
+/// close the menu), then the hex typed and Enter
+fn hex_field(out: &mut Vec<Step>, hex: &str) {
+    out.push(Step::new(At::Field("More Colors…".to_owned(), Find::First), Do::Triple));
+    out.push(Step::new(At::Here, Do::Type(hex.to_owned())));
+    out.push(Step::key(Key::Enter, Mods::default(), "Enter"));
 }
 
 /// A number as a person types it: `32`, `10.5`

@@ -8,7 +8,7 @@ use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use serde_json::{Value, json};
 
 use super::super::{Find, find, layout_name, named, on_screen, preset, shape, squash, tab_named, thumb, xfrm};
-use super::{At, Do, Live, Step, dry_run, hex, home_unless, number, only, selecting, typed_field};
+use super::{At, Do, Live, Step, dry_run, hex, hex_field, home_unless, number, only, selecting, typed_field};
 use crate::{SlideApp, ViewMode};
 
 /// What the window's result is checked by: the document, or the window's own state for a command that changes only
@@ -814,7 +814,7 @@ fn colour_menu(out: &mut Vec<Step>, p: &Value, opener: &str, none: &str) -> Opti
     let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
     match standard {
         Some((_, name)) => out.push(item(*name)),
-        None => typed_field(out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+        None => hex_field(out, &color),
     }
     Some(())
 }
@@ -1621,7 +1621,7 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
             craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
         match standard {
             Some((_, name)) => out.push(item(*name)),
-            None => typed_field(out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+            None => hex_field(out, &color),
         }
     }
     if let Some(width) = p.get("width").and_then(Value::as_f64) {
