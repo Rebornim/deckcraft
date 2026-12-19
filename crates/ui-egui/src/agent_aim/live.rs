@@ -497,6 +497,9 @@ fn dry_run(app: &mut SlideApp, chain: &[(String, Value)]) -> Result<Expected, St
     // The Format Painter's pick is the session's, not the presentation's: the trial run must not arm it, or the
     // window's own click would turn it off again
     let painter = app.session.painter.clone();
+    // Each paste of the same copy goes a step further off it: the trial run's paste must not count, or the window's
+    // would go two steps
+    let pastes = app.session.clipboard.pastes;
     let mut reply = Err("nothing to run".to_owned());
     for (i, (command, params)) in chain.iter().enumerate() {
         let done = app.session.execute(command, params).map_err(|e| e.to_string());
@@ -516,6 +519,7 @@ fn dry_run(app: &mut SlideApp, chain: &[(String, Value)]) -> Result<Expected, St
     app.session.ui_requests.truncate(requests);
     app.session.journal.truncate(journal);
     app.session.painter = painter;
+    app.session.clipboard.pastes = pastes;
     let (doc, slide, shapes) = after.ok_or("no presentation is open")?;
     Ok(Expected { before, doc, slide, shapes, reply: reply? })
 }
