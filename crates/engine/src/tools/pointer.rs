@@ -378,8 +378,16 @@ impl Session {
                     sel.text = None;
                     sel.cells = None;
                 })?;
-                self.tool.drag =
-                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None, deselect_on_click: None });
+                self.tool.drag = Some(Drag::Move {
+                    ids: vec![id],
+                    start: p,
+                    origs,
+                    moved: false,
+                    duplicate: mods.alt,
+                    enter_text: None,
+                    deselect_on_click: None,
+                    only_on_click: None,
+                });
             }
             Some(Hit::Warp { id, index }) => {
                 let orig = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s)).unwrap_or_default();
@@ -439,9 +447,15 @@ impl Session {
                 let on_frame = text
                     && is_text_first(st, id)
                     && st.shape(id).is_some_and(|s| edit_zone(&xfrm_of(&st.doc, &st.selection, s), p, tol) == EditZone::Frame);
-                let enter_text =
-                    (!toggle && !on_frame && ((text && (selected || is_text_first(st, id))) || (table && selected && in_table_cell(st, id, p))))
-                        .then_some((id, p));
+                // A click on one of several selected shapes selects it alone; only a click on the one selected
+                // shape takes its text
+                let several = !toggle && selected && st.selection.shapes.len() > 1;
+                let enter_text = (!toggle
+                    && !on_frame
+                    && !several
+                    && ((text && (selected || is_text_first(st, id))) || (table && selected && in_table_cell(st, id, p))))
+                .then_some((id, p));
+                let only_on_click = several.then_some(id);
                 let ids2 = ids.clone();
                 self.select(|_, sel| {
                     sel.shapes = ids2;
@@ -449,7 +463,7 @@ impl Session {
                     sel.cells = None;
                 })?;
                 let duplicate = mods.alt && origs.len() == ids.len();
-                self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click });
+                self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click, only_on_click });
                 // Format Painter applies on click.
                 if self.painter.is_some() && !toggle {
                     let _ = self.execute("format.painterApply", &json!({"ids": [id]}));
@@ -485,6 +499,13 @@ impl Session {
         match drag {
             Some(Drag::Move { moved: false, start, deselect_on_click: Some(id), .. }) if (p - start).hypot() < tol.max(1.0) => {
                 self.select(|_, sel| sel.shapes.retain(|shape| *shape != id))?;
+            }
+            Some(Drag::Move { moved: false, start, only_on_click: Some(id), .. }) if (p - start).hypot() < tol.max(1.0) => {
+                self.select(|_, sel| {
+                    sel.shapes = vec![id];
+                    sel.text = None;
+                    sel.cells = None;
+                })?;
             }
             Some(Drag::Move { moved: false, enter_text: Some((id, at)), .. })
                 // Plain click on text: caret at the click (in a table, in the clicked cell).

@@ -8700,3 +8700,23 @@ fn deleting_by_id_reaches_a_shape_on_a_slide_not_shown() {
     s.execute("edit.delete", &json!({"ids": [star]})).unwrap();
     assert!(!held(&s), "the star on the slide not shown is gone");
 }
+
+#[test]
+fn a_click_on_one_of_several_selected_shapes_selects_it_alone() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80], "text": "A"})).unwrap();
+    let a = s.doc().unwrap().selection.shapes[0];
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 100, 100, 80], "text": "B"})).unwrap();
+    let b = s.doc().unwrap().selection.shapes[0];
+    s.execute("edit.select", &json!({"ids": [a.0, b.0]})).unwrap();
+    s.pointer(tev(PointerKind::Down, 350.0, 140.0)).unwrap();
+    s.pointer(tev(PointerKind::Up, 350.0, 140.0)).unwrap();
+    let sel = &s.doc().unwrap().selection;
+    assert_eq!(sel.shapes, vec![b]);
+    assert!(sel.text.is_none(), "the click selects the shape, not its text");
+    // A second click on the shape now selected alone takes its text
+    s.pointer(tev(PointerKind::Down, 350.0, 140.0)).unwrap();
+    s.pointer(tev(PointerKind::Up, 350.0, 140.0)).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_some());
+}

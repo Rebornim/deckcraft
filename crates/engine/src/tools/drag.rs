@@ -261,8 +261,16 @@ impl Session {
             }
             Ok(())
         })?;
-        self.tool.drag =
-            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: None, deselect_on_click: None });
+        self.tool.drag = Some(Drag::Move {
+            ids: ids_now,
+            start,
+            origs: origs2,
+            moved: true,
+            duplicate: false,
+            enter_text: None,
+            deselect_on_click: None,
+            only_on_click: None,
+        });
         Ok(Value::Null)
     }
 

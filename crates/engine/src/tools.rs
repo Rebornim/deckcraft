@@ -164,6 +164,8 @@ enum Drag {
         duplicate: bool,
         enter_text: Option<(ShapeId, Point)>,
         deselect_on_click: Option<ShapeId>,
+        /// A click (no drag) on one shape of several selected leaves that shape alone selected
+        only_on_click: Option<ShapeId>,
     },
     Resize {
         id: ShapeId,
