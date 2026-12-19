@@ -1055,9 +1055,7 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize) {
     // at most.
     let clicks = matches!(live.steps[i].act, Do::Click(_) | Do::Double | Do::Triple | Do::Context | Do::Look);
     let stop = pointer::stop_now(ctx);
-    let own = clicks
-        && stop.is_some_and(|now| now + 1 == stop_after(live, i))
-        && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center()));
+    let own = clicks && stop.is_some_and(|now| now + 1 == stop_after(live, i)) && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center()));
     let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
     if own || ahead {
         let now = ctx.input(|input| input.time);
@@ -1170,7 +1168,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         return false;
     }
     // A click right where the last one was would add to its count: a double or triple click waits the double click out
-    if matches!(act, Do::Double | Do::Triple | Do::DragTo(_))
+    if matches!(act, Do::Click(_) | Do::Double | Do::Triple | Do::DragTo(_))
         && let (Some((spot, when)), Some(rect)) = (live.clicked_at, rect)
         && spot.distance(rect.center()) < 8.0
         && ctx.input(|i| i.time) < when + DOUBLE_CLICK
@@ -1535,7 +1533,8 @@ fn lost_field(ctx: &Context, live: &Live, i: usize) -> Option<String> {
     let at = focused.and_then(|id| {
         let host = WindowHost::of(ctx);
         let tree = host.access_tree_view(ViewportId::ROOT);
-        tree.and_then(|tree| tree.bounds_of(craft::ui::runtime::egui::access::NodeKey::of(id))).or_else(|| ctx.read_response(id).map(|response| response.rect))
+        tree.and_then(|tree| tree.bounds_of(craft::ui::runtime::egui::access::NodeKey::of(id)))
+            .or_else(|| ctx.read_response(id).map(|response| response.rect))
     });
     match at {
         // The focused widget is the field itself, not something large under where the field was (the slide, a pane)

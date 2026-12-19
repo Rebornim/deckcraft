@@ -98,6 +98,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             guides::show_guides(app, ui, &space, canvas_id);
             handles::show(app, ui, &space);
             ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
+            text_host::drag_cells(app, ui, &space);
             text_host::show_selection_ime(app, ui, &space);
             rulers::show_text_ruler(app, ui, &space, room, strips_clip);
             squiggles::show_marks(app, ui, &space);

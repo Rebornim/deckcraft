@@ -1918,7 +1918,13 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
 /// share a name, so the row is the one of that name as many rows down as rows of that name come before it
 fn pane_row_of(state: &deckcraft_engine::DocState, slide: &deckcraft_model::Slide, at: usize) -> Option<(String, usize)> {
     let shown = |anim: &deckcraft_model::anim::Animation| {
-        state.shapes().iter().find(|s| s.id == anim.shape).map(|s| s.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| format!("Shape {}", anim.shape))
+        state
+            .shapes()
+            .iter()
+            .find(|s| s.id == anim.shape)
+            .map(|s| s.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("Shape {}", anim.shape))
     };
     let name = shown(slide.animations.get(at)?);
     let nth = slide.animations.iter().take(at).filter(|anim| shown(anim) == name).count();
@@ -2009,19 +2015,6 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     match command {
         // A node with its text after the last one: Enter at the end of the last row in the text pane adds the row, and
         // its text is typed there
-        "smartArt.addNode" if only(p, &["text", "position"]) && text("text").is_some() && text("position").is_none_or(|at| at == "after") => {
-            let (_, d) = graphic?;
-            let last = d.nodes.len().checked_sub(1)?;
-            out.extend(tab(app, "Diagram Design"));
-            in_text_pane(&mut out, last);
-            out.push(key(Key::End, "End"));
-            out.push(key(Key::Enter, "Enter"));
-            out.push(typed(text("text")?));
-            // The row keeps its text once the typing ends: Enter ends it, and Backspace takes away the empty row Enter
-            // began after it
-            out.push(key(Key::Enter, "Enter"));
-            out.push(key(Key::Backspace, "Backspace"));
-        }
         "smartArt.addNode" if only(p, &["position"]) => {
             graphic?;
             let rows = [

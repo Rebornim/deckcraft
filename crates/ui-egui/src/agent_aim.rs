@@ -95,7 +95,8 @@ fn looked_at(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Op
     }
     // A thing inserted: the newest shape of the slide, which is what the command made
     if group == "insert"
-        && let Some(newest) = state.current_slide().and_then(|slide| slide.shapes.iter().max_by_key(|shape| shape.id.0)).and_then(|newest| shape(app, newest.id))
+        && let Some(newest) =
+            state.current_slide().and_then(|slide| slide.shapes.iter().max_by_key(|shape| shape.id.0)).and_then(|newest| shape(app, newest.id))
     {
         return Some(newest);
     }

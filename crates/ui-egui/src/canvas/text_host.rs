@@ -477,3 +477,47 @@ pub(crate) fn show_selection_ime(app: &mut crate::SlideApp, ui: &Ui, space: &Can
         output.ime = Some(ime);
     });
 }
+
+/// A drag that starts in the table cell being edited and leaves it selects whole cells, as a drag on the table does:
+/// the range follows the pointer, shaded as it grows, until the button is let go
+pub(crate) fn drag_cells(app: &mut crate::SlideApp, ui: &Ui, space: &CanvasSpace) {
+    let key = egui::Id::new("slide-cell-drag");
+    let (down, origin, at) = ui.input(|input| (input.pointer.primary_down(), input.pointer.press_origin(), input.pointer.interact_pos()));
+    // A dialog or menu over the slide takes its own drags
+    let covered =
+        crate::dialogs::modal_open(ui.ctx()) || craft::ui::runtime::overlay::any_open(ui.ctx(), craft::ui::runtime::overlay::OpenFilter::Keys);
+    if !down || covered {
+        ui.data_mut(|data| data.remove::<(u32, usize, usize)>(key));
+        return;
+    }
+    let started = ui.data(|data| data.get_temp::<(u32, usize, usize)>(key));
+    let Some(state) = app.session.active() else { return };
+    let start = match started {
+        Some(start) => start,
+        None => {
+            // Only a press in the cell whose text is being edited starts one
+            let Some(text) = state.selection.text.as_ref() else { return };
+            let (Some(cell), Some(origin)) = (text.cell, origin) else { return };
+            if cell_under(state, text.shape, space, origin) != Some(cell) {
+                return;
+            }
+            let start = (text.shape.0, cell.0, cell.1);
+            ui.data_mut(|data| data.insert_temp(key, start));
+            start
+        }
+    };
+    let id = deckcraft_model::ShapeId(start.0);
+    let Some(now) = at.and_then(|at| cell_under(state, id, space, at)) else { return };
+    let from = (start.1, start.2);
+    let shown = state.selection.cells.filter(|cells| cells.0 == id).map(|cells| cells.2);
+    if now != from && shown != Some(now) {
+        let _ = app.run("table.selectCells", serde_json::json!({"id": start.0, "from": [from.0, from.1], "to": [now.0, now.1]}));
+    }
+}
+
+/// The cell of table `id` under screen point `at`
+fn cell_under(state: &deckcraft_engine::DocState, id: deckcraft_model::ShapeId, space: &CanvasSpace, at: egui::Pos2) -> Option<(usize, usize)> {
+    let p = space.view.to_doc(at);
+    let frame = deckcraft_engine::cmd::table::table_frame(state, state.shape(id)?)?;
+    frame.cell_at(frame.local(deckcraft_engine::geom::Point::new(p.x, p.y)))
+}
