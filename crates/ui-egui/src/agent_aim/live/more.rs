@@ -2379,6 +2379,24 @@ pub(super) fn shape_point(app: &SlideApp, id: ShapeId) -> Option<Rect> {
     on_screen(app, x, y, 0.0, 0.0).map(|rect| Rect::from_center_size(rect.center(), Vec2::ZERO)).or_else(|| on_point(app, x, y))
 }
 
+/// The shape a hit belongs to, whatever part of it was hit
+fn hit_id(hit: &deckcraft_engine::tools::Hit) -> ShapeId {
+    use deckcraft_engine::tools::Hit;
+    match *hit {
+        Hit::Resize { id, .. }
+        | Hit::Rotate { id }
+        | Hit::Adjust { id, .. }
+        | Hit::Handle { id, .. }
+        | Hit::Vertex { id, .. }
+        | Hit::Warp { id, .. }
+        | Hit::LineEnd { id, .. }
+        | Hit::Shape { id, .. }
+        | Hit::Frame { id }
+        | Hit::TableColumn { id, .. }
+        | Hit::TableRow { id, .. } => id,
+    }
+}
+
 fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
     let now = xfrm(app, id)?;
     let (cx, cy) = (now.x + now.w / 2.0, now.y + now.h / 2.0);
@@ -2386,7 +2404,7 @@ fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
     let ours = |dx: f64, dy: f64| {
         [(0.0, 0.0), (-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)].iter().all(|(ox, oy)| {
             let at = deckcraft_engine::geom::Point::new(cx + dx + ox, cy + dy + oy);
-            matches!(app.session.hit_test(at, 0.0), Some(deckcraft_engine::tools::Hit::Shape { id: hit, .. }) if hit == id)
+            app.session.hit_test(at, 0.0).is_some_and(|hit| hit_id(&hit) == id)
         })
     };
     if ours(0.0, 0.0) {
