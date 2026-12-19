@@ -290,6 +290,8 @@ pub(crate) struct Live {
     on_step: Option<usize>,
     /// Frames an item has been looked for in its list
     searching: u16,
+    /// The step the pointer's show is held for until the window takes it, and since when (input time, seconds)
+    held_on: Option<(usize, f64)>,
     /// The window's state before a command that changes only the window, put back when its way goes wrong
     ui_before: Option<crate::UiState>,
     /// How much of a step's text is typed
@@ -422,6 +424,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         topped: None,
         on_step: None,
         searching: 0,
+        held_on: None,
         ui_before: None,
         typed: 0,
         pressed: false,
@@ -1020,6 +1023,24 @@ const SHOWN: f64 = 0.4;
 /// Frames the pointer rests on a drag's start once pressed
 const PRESS: u8 = 6;
 
+/// How many of the pointer's stops the steps up to step `i` make, as [`stops`] gives them: the stop after step `i`'s
+/// last
+fn stop_after(live: &Live, i: usize) -> usize {
+    live.steps
+        .iter()
+        .take(i + 1)
+        .map(|step| {
+            let none = step.rect.is_none() && (matches!(step.at, At::Here) || matches!(step.act, Do::Key(..)));
+            match (none, &step.act) {
+                (true, _) => 0,
+                (false, Do::Double) => 2,
+                (false, Do::Triple) => 3,
+                _ => 1,
+            }
+        })
+        .sum()
+}
+
 /// Does the next step when the pointer is on it; true when it gave the window input
 fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // Where each step is now, so an item is found below the opener the pointer clicked
@@ -1041,6 +1062,28 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         before = step.rect.or(before);
     }
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
+    // The pointer stays on a click's place until the window was given the click: it never goes on ahead of the window
+    // nor, while it drags, goes on to the next place before the drag is let go. A step the window never takes holds it
+    // a few seconds at most.
+    let clicks = matches!(live.steps[i].act, Do::Click(_) | Do::Double | Do::Triple | Do::Context | Do::Look);
+    let drags = matches!(live.steps[i].act, Do::Drag | Do::DragTo(_));
+    let stop = pointer::stop_now(ctx);
+    let own = stop.is_some_and(|now| now + 1 == stop_after(live, i))
+        && (drags || clicks && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center())));
+    let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
+    if own || ahead {
+        let now = ctx.input(|input| input.time);
+        let since = match live.held_on {
+            Some((step, since)) if step == i => since,
+            _ => {
+                live.held_on = Some((i, now));
+                now
+            }
+        };
+        if now - since < HELD_AT_MOST {
+            pointer::pause(ctx);
+        }
+    }
     // The window takes a click or a key in the frames after it: what it opens shows, a text box takes the caret
     if live.quiet > 0 {
         live.quiet -= 1;
@@ -1102,7 +1145,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         return false;
     }
     // A click right where the last one was would add to its count: a double or triple click waits the double click out
-    if matches!(act, Do::Double | Do::Triple)
+    if matches!(act, Do::Double | Do::Triple | Do::DragTo(_))
         && let (Some((spot, when)), Some(rect)) = (live.clicked_at, rect)
         && spot.distance(rect.center()) < 8.0
         && ctx.input(|i| i.time) < when + DOUBLE_CLICK
@@ -1319,6 +1362,9 @@ fn note(app: &mut SlideApp, command: &str, outcome: &'static str, why: &str) {
     app.agent_outcomes.push(Outcome { command: command.to_owned(), outcome, why: why.to_owned() });
 }
 
+/// How long the pointer's show waits on a step the window has not taken yet, in seconds
+const HELD_AT_MOST: f64 = 3.0;
+
 /// How long the window may take to come to the result once every step is done, in seconds
 const SETTLE: f64 = 0.8;
 
@@ -1403,11 +1449,13 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
         return Some(true);
     }
     let item = matches!(step.at, At::Item(_));
-    if typed || step.rect.is_some() || i == 0 || !live.steps[i - 1].done || live.searching >= if item { 8 * 30 } else { 90 } {
+    // The first step waits too: right after the window starts, its ribbon may not be laid out yet
+    if typed || step.rect.is_some() || (i > 0 && !live.steps[i - 1].done) || live.searching >= if item { 8 * 30 } else { 90 } {
         return None;
     }
     live.searching += 1;
     if item
+        && i > 0
         && live.searching.is_multiple_of(8)
         && live.searching <= 8 * 30
         && let Some(opener) = live.steps[i - 1].rect
@@ -1462,7 +1510,8 @@ fn lost_field(ctx: &Context, live: &Live, i: usize) -> Option<String> {
         tree.and_then(|tree| tree.bounds_of(craft::ui::runtime::egui::access::NodeKey::of(id))).or_else(|| ctx.read_response(id).map(|response| response.rect))
     });
     match at {
-        Some(at) if at.expand(4.0).intersects(rect) => None,
+        // The focused widget is the field itself, not something large under where the field was (the slide, a pane)
+        Some(at) if rect.expand(6.0).contains(at.center()) && at.width() <= rect.width() * 3.0 && at.height() <= rect.height() * 3.0 => None,
         Some(_) => Some(format!("the keyboard is not in {}", name_of(&field.at))),
         None => Some(format!("{} does not have the keyboard", name_of(&field.at))),
     }
@@ -1570,12 +1619,24 @@ fn near(a: &Value, b: &Value) -> bool {
         (Value::Object(x), Value::Object(y)) => {
             x.len() == y.len() && x.iter().all(|(key, x)| STAMPS.contains(&key.as_str()) || y.get(key).is_some_and(|y| near(x, y)))
         }
+        // Properties that set nothing are none
+        (Value::Null, other) | (other, Value::Null) => unset(other),
         _ => a == b,
     }
 }
 
-/// Values the clock or the id counter sets, which a window a second later gives differently
-const STAMPS: [&str; 2] = ["date", "nextId"];
+/// A value that sets nothing: none, or properties that are all unset
+fn unset(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::Object(all) => all.values().all(unset),
+        _ => false,
+    }
+}
+
+/// Values the clock or the id counter sets, which a window a second later gives differently, and a paragraph's end
+/// mark's properties, which only text typed there later would take: what typing leaves there is not the command's
+const STAMPS: [&str; 3] = ["date", "nextId", "endProps"];
 
 /// Where the window's document first differs from the command's, for the log
 fn difference(app: &SlideApp, live: &Live) -> String {

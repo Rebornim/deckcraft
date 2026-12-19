@@ -79,10 +79,25 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
 fn looked_at(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Rect> {
     let state = app.session.active()?;
     let group = command.split('.').next().unwrap_or(command);
-    let in_pane = matches!(group, "view" | "review" | "comment" | "animation" | "selection") || command == "design.applyIdea";
+    // The pane the command works in, only when that pane is the one open: another pane's items are not its work, and
+    // the pointer must not come to rest on one as if to pick it
+    let own = match group {
+        "comment" => Some("comments"),
+        "animation" => Some("animation"),
+        "selection" => Some("selection"),
+        _ if command == "design.applyIdea" => Some("designer"),
+        _ => None,
+    };
+    let in_pane = own.is_some_and(|own| app.ui.pane.as_deref() == Some(own)) || matches!(group, "view" | "review") && app.ui.pane.is_some();
     // The part of the pane the window shows: a pane's body may reach far below the window
     if in_pane && let Some(pane) = noted(ctx, "pane").map(|pane| pane.intersect(ctx.content_rect())).filter(|pane| pane.is_positive()) {
         return Some(pane);
+    }
+    // A thing inserted: the newest shape of the slide, which is what the command made
+    if group == "insert"
+        && let Some(newest) = state.current_slide().and_then(|slide| slide.shapes.iter().max_by_key(|shape| shape.id.0)).and_then(|newest| shape(app, newest.id))
+    {
+        return Some(newest);
     }
     // The shapes the command names, where they are; else the slide it names
     let named: Vec<Rect> = named(params).into_iter().filter_map(|id| shape(app, id)).collect();
@@ -305,8 +320,13 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
         found.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
     }
     if matches!(how, Find::First | Find::Near(_)) {
-        // The item itself, not a row or a panel that carries its name too
-        found.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.area().total_cmp(&b.0.area())));
+        // The item itself, not a row or a panel that carries its name too; in what an opener opened, the one nearest
+        // it, not a pane's button of the same name further off
+        let near = |rect: &Rect| match how {
+            Find::Near(Some(opener)) => (rect.center().distance(opener.center_bottom()) / 160.0).floor(),
+            _ => 0.0,
+        };
+        found.sort_by(|a, b| b.2.cmp(&a.2).then(near(&a.0).total_cmp(&near(&b.0))).then(a.0.area().total_cmp(&b.0.area())));
     }
     found.iter().find(|(.., click)| *click).or(found.first()).map(|(rect, ..)| *rect)
 }

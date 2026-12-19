@@ -85,7 +85,7 @@ impl Plan {
 }
 
 /// Commands the window has no control for: they run as they are, with the pointer looking at what changed
-const NO_UI: [&str; 4] = ["animation.clear", "chart.options", "slide.rename", "chart.data"];
+const NO_UI: [&str; 3] = ["chart.options", "slide.rename", "chart.data"];
 
 /// Whether a command that [`super::ROUTES`] has a kind for is done here for these values
 pub(super) fn first(command: &str, params: &Value) -> bool {
@@ -1871,6 +1871,20 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click("Preview"));
             return Plan::ui(out, Check::Pane(app.ui.pane.clone()));
         }
+        // Each effect removed from the pane, the last row first, so the rows above keep their places
+        "animation.clear" if p.get("index").and_then(Value::as_u64).is_none_or(|at| at as usize == state.selection.slide) => {
+            let slide = state.doc.slides.get(state.selection.slide)?;
+            if slide.animations.is_empty() {
+                return None;
+            }
+            let mut out = Vec::new();
+            open_pane(app, &mut out, "animation")?;
+            for at in (0..slide.animations.len()).rev() {
+                let (name, nth) = pane_row_of(state, slide, at)?;
+                out.extend([Step::new(At::InPane(name, nth), Do::Context), item("Remove")]);
+            }
+            return Plan::doc(out);
+        }
         "animation.remove" | "animation.move" if p.get("index").is_some() => {
             let slide = state.doc.slides.get(state.selection.slide)?;
             let at = p.get("index")?.as_u64()? as usize;
@@ -1986,6 +2000,17 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         out.push(Step::click(At::Nth("Diagram text".to_owned(), index)));
     };
     match command {
+        // A node with its text after the last one: Enter at the end of the last row in the text pane adds the row, and
+        // its text is typed there
+        "smartArt.addNode" if only(p, &["text", "position"]) && text("text").is_some() && text("position").is_none_or(|at| at == "after") => {
+            let (_, d) = graphic?;
+            let last = d.nodes.len().checked_sub(1)?;
+            out.extend(tab(app, "Diagram Design"));
+            in_text_pane(&mut out, last);
+            out.push(key(Key::End, "End"));
+            out.push(key(Key::Enter, "Enter"));
+            out.push(typed(text("text")?));
+        }
         "smartArt.addNode" if only(p, &["position"]) => {
             graphic?;
             let rows = [
@@ -2253,10 +2278,27 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             let vertices = deckcraft_engine::cmd::points::slide_vertices(&state.doc, &state.selection, shape);
             let path = vertices.first()?;
             let (a, b) = (path.get(index.checked_sub(1)?)?, path.get(*index)?);
-            if deckcraft_engine::cmd::points::segment_kind_of(shape, 0, *index) != Some("straight") {
-                return None;
+            let (mx, my) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
+            if deckcraft_engine::cmd::points::segment_kind_of(shape, 0, *index) == Some("straight") {
+                return slide_point(mx, my);
             }
-            slide_point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+            // A curve's middle is off the line between its ends: it is looked for across that line, where the curve is
+            // half way along
+            let length = (b.x - a.x).hypot(b.y - a.y).max(1e-6);
+            let (nx, ny) = (-(b.y - a.y) / length, (b.x - a.x) / length);
+            let mut best: Option<(f64, f64, f64)> = None;
+            for k in -240..=240 {
+                let d = f64::from(k) * 0.5;
+                let at = deckcraft_engine::geom::Point::new(mx + nx * d, my + ny * d);
+                if let Some((0, end, t)) = deckcraft_engine::cmd::points::segment_at(&state.doc, &state.selection, shape, at, 1.0)
+                    && end == *index
+                    && best.is_none_or(|(off, ..)| (t - 0.5).abs() < off)
+                {
+                    best = Some(((t - 0.5).abs(), at.x, at.y));
+                }
+            }
+            let (_, x, y) = best?;
+            slide_point(x, y)
         }
         At::Guide(index) | At::GuideMoved(index, _) => {
             let size = state.doc.slide_size;
