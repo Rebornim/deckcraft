@@ -264,7 +264,7 @@ pub(crate) struct Live {
     /// Why it runs as it is, when it has no way through the window
     noroute: Option<String>,
     /// Why it runs at once, without its show: its clicks would break what the person is doing
-    quiet: Option<String>,
+    hushed: Option<String>,
     /// What the window's result is checked by
     check: more::Check,
     /// A command that names a slide may leave the window on it: a person goes to the slide to work on it
@@ -350,7 +350,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
         if live.noroute.is_none()
             && let Some(why) = shared::clash(app, ctx, &live)
         {
-            live.quiet = Some(why);
+            live.hushed = Some(why);
             pointer::quiet(ctx);
         }
         app.agent_live = Some(Box::new(live));
@@ -359,7 +359,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     if std::mem::take(&mut live.hold) {
         pointer::pause(ctx);
     }
-    if live.noroute.is_none() && live.quiet.is_none() && step(app, ctx, &mut live) {
+    if live.noroute.is_none() && live.hushed.is_none() && step(app, ctx, &mut live) {
         app.hold_agent_scope();
     }
     app.agent_live = Some(live);
@@ -376,7 +376,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         tab: None,
         selects: false,
         noroute: None,
-        quiet: None,
+        hushed: None,
         check: more::Check::Doc,
         lenient: false,
         after: false,
@@ -655,7 +655,13 @@ fn colour(app: &SlideApp, command: &str, params: &Value, opener: &str) -> Option
     let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
     match standard {
         Some((_, name)) => out.push(Step::click(At::Item((*name).to_owned()))),
-        None => typed_field(&mut out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
+        // The hex box keeps the last colour typed: three clicks take all of it, as the window's own Ctrl+A selects
+        // shapes, not the box's text
+        None => {
+            out.push(Step::new(At::Field("More Colors…".to_owned(), Find::First), Do::Triple));
+            out.push(Step::new(At::Here, Do::Type(color)));
+            out.push(Step::key(Key::Enter, Mods::default(), "Enter"));
+        }
     }
     Some(out)
 }
@@ -765,6 +771,12 @@ fn new_thing(app: &SlideApp, kind: Kind, params: &Value) -> Option<Vec<Step>> {
             out.push(Step::new(At::Sel(more::Spot::Centre), Do::Double));
         }
         out.push(Step::new(At::Here, Do::Type(text.to_owned())));
+        // A shape's text is centred, as the command puts it: all of it selected, then Center
+        if shape {
+            let ctrl = Mods { cmd: true, ..Mods::default() };
+            out.push(Step::key(Key::A, ctrl, "Ctrl+A"));
+            out.push(Step::key(Key::E, ctrl, "Ctrl+E"));
+        }
         out.push(Step::key(Key::Escape, Mods::default(), "Esc"));
     }
     Some(out)
@@ -848,7 +860,7 @@ fn caret_now(app: &SlideApp) -> Option<Pos2> {
 
 /// The pointer's stops for the steps that have a place: a control it clicks, a point, a box it drags
 pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
-    let Some(live) = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.quiet.is_none() && live.request.is_none()) else {
+    let Some(live) = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.hushed.is_none() && live.request.is_none()) else {
         return Vec::new();
     };
     let mut before = None;
@@ -1088,7 +1100,7 @@ pub(crate) fn claim(app: &mut SlideApp, request: ControlRequest) -> Option<Contr
     }
     let Some(mut live) = app.agent_live.take() else { return Some(request) };
     // Done at once, without its show: the person keeps their selection
-    if let Some(why) = live.quiet.take() {
+    if let Some(why) = live.hushed.take() {
         note(app, &command, "QUIET", &why);
         shared::keep_selection(app);
         return Some(request);

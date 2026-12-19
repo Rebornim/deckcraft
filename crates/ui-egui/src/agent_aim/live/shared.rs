@@ -48,7 +48,7 @@ pub(crate) struct Shared {
 pub(crate) fn gate(app: &mut SlideApp, ctx: &Context, raw: &mut egui::RawInput) {
     let now = ctx.input(|i| i.time);
     pointer::set_locked(ctx, app.ui.agent_lock);
-    let routing = app.agent_live.as_ref().is_some_and(|live| live.noroute.is_none() && live.quiet.is_none());
+    let routing = app.agent_live.as_ref().is_some_and(|live| live.noroute.is_none() && live.hushed.is_none());
     let gate = pointer::gate(ctx, raw, routing);
     if gate.refused > 0 {
         let command = app.agent_live.as_ref().map_or_else(|| "-".to_owned(), |live| live.command.clone());
@@ -86,7 +86,7 @@ pub(super) fn clash(app: &SlideApp, ctx: &Context, live: &Live) -> Option<String
     if shared.person.held {
         return Some("the person's mouse button is held".to_owned());
     }
-    let in_text = ctx.wants_keyboard_input() || app.session.active().is_some_and(|state| state.selection.text.is_some());
+    let in_text = ctx.egui_wants_keyboard_input() || app.session.active().is_some_and(|state| state.selection.text.is_some());
     if in_text && shared.person.typed.is_some_and(|since| since < TYPING) {
         return Some("the person is typing in a text field".to_owned());
     }
