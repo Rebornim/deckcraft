@@ -408,7 +408,9 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     let bounds = host.bounds(space)?;
     let mut selection = host.offsets.selection(&host.target);
     let mut editor = TextEditor::new(tl!("Text"), &mut host, Bind::bound(&mut selection)).id(id).click_runs(ClickRuns::Paragraphs);
-    if hosted != Some(id) {
+    // Nothing else has the keyboard (a ribbon button a click focused gave it up): the text being edited takes it back,
+    // so its Esc and typing reach it
+    if hosted != Some(id) || !focus::has_any(ui.ctx()) {
         editor = editor.request_focus(FocusRequest::Take);
     }
     ui.data_mut(|data| data.insert_temp(shown, (id, frame)));

@@ -292,6 +292,8 @@ pub(crate) struct Live {
     searching: u16,
     /// The step the pointer's show is held for until the window takes it, and since when (input time, seconds)
     held_on: Option<(usize, f64)>,
+    /// The key step whose ribbon button was made to give the keyboard back to the text being edited
+    freed: Option<usize>,
     /// The window's state before a command that changes only the window, put back when its way goes wrong
     ui_before: Option<crate::UiState>,
     /// How much of a step's text is typed
@@ -425,6 +427,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         on_step: None,
         searching: 0,
         held_on: None,
+        freed: None,
         ui_before: None,
         typed: 0,
         pressed: false,
@@ -1067,6 +1070,19 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize) {
     }
 }
 
+/// A ribbon button the last click focused gives the keyboard back to the text being edited, once, before step `i`'s Esc;
+/// true when it did, and the Esc waits for the text to take the keyboard
+fn frees_text(ctx: &Context, live: &mut Live, i: usize) -> bool {
+    if live.freed == Some(i) || craft::ui::runtime::focus::focused_rec(ctx).is_none_or(|record| record.stop.text) {
+        return false;
+    }
+    let Some(focused) = ctx.memory(|memory| memory.focused()) else { return false };
+    ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    live.freed = Some(i);
+    live.quiet = QUIET;
+    true
+}
+
 /// Does the next step when the pointer is on it; true when it gave the window input
 fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // Where each step is now, so an item is found below the opener the pointer clicked
@@ -1208,6 +1224,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             // them
             // Text being edited keeps the keyboard: its Esc leaves the text
             let editing = app.session.active().is_some_and(|state| state.selection.text.is_some());
+            if editing && key == Key::Escape && frees_text(ctx, live, i) {
+                return false;
+            }
             if matches!(key, Key::Escape | Key::Left | Key::Right | Key::Up | Key::Down)
                 && matches!(live.steps[i].at, At::Shape(_))
                 && !editing
