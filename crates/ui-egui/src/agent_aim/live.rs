@@ -282,6 +282,8 @@ pub(crate) struct Live {
     resting: Option<usize>,
     /// Until when a value just typed stays in its field before the next step (input time, seconds)
     shown_until: f64,
+    /// The Shapes list's item step whose list was put back at its top
+    topped: Option<usize>,
     /// Where and when the last click was given: a press there right after it would count as its second click
     clicked_at: Option<(Pos2, f64)>,
     /// The step whose place the pointer is on
@@ -415,6 +417,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         resting: None,
         shown_until: 0.0,
         clicked_at: None,
+        topped: None,
         on_step: None,
         searching: 0,
         ui_before: None,
@@ -1291,6 +1294,26 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
 /// A place the step before brings on screen and that does not show yet: the show waits for it a moment, and an item a
 /// long list does not show is scrolled to, below what the step before opened. `None` once it shows.
 fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> Option<bool> {
+    // The Shapes list opens where it was last left, its item maybe half hidden under a section's heading: it is put
+    // back at its top first, and the item looked for from there
+    let shapes_list = i > 0
+        && live.steps[i - 1].done
+        && matches!(live.steps[i].at, At::Item(_))
+        && matches!(&live.steps[i - 1].at, At::Named(name, _) if name == "Shapes" || name == "Edit Shape");
+    if shapes_list
+        && live.topped != Some(i)
+        && let Some(opener) = live.steps[i - 1].rect
+    {
+        live.topped = Some(i);
+        let at = live.steps[i].rect.map_or(Pos2::new(opener.center().x, opener.bottom() + 160.0), |rect| rect.center());
+        host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, 100_000.0), egui::MouseWheelUnit::Point, Mods::default());
+        live.steps[i].rect = None;
+        live.searching = 1;
+        // The list is looked at again once it has scrolled
+        live.quiet = QUIET + 2;
+        pointer::pause(ctx);
+        return Some(true);
+    }
     let step = &live.steps[i];
     let typed = matches!(step.act, Do::Type(_) | Do::Key(..)) || matches!(step.at, At::Here);
     // A slide's thumbnail the list does not show: the list is scrolled towards it, a step at a time

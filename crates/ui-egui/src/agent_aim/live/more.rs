@@ -1982,9 +1982,11 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             graphic?;
             out.extend(tab(app, "Diagram Design"));
             in_text_pane(&mut out, p.get("index")?.as_u64()? as usize);
+            // The row's own keys: Tab demotes it and Shift+Tab promotes it, as the ribbon's buttons do the row last
+            // typed in
             out.push(match command {
-                "smartArt.promote" => click("Promote"),
-                "smartArt.demote" => click("Demote"),
+                "smartArt.promote" => Step::key(Key::Tab, SHIFT, "Shift+Tab"),
+                "smartArt.demote" => key(Key::Tab, "Tab"),
                 _ => lowest("Remove"),
             });
         }
@@ -2357,7 +2359,9 @@ fn nth_named(ctx: &Context, name: &str, nth: usize, within: Option<Rect>) -> Opt
 fn in_pane(ctx: &Context, name: &str, nth: usize) -> Option<Rect> {
     // The pane's title bar, with its Close, sits just above what it notes
     let pane = craft::automation::pointer::noted(ctx, "pane")?.expand(40.0);
-    nth_named(ctx, name, nth, Some(pane))
+    // The row is taken by its name, at its left: a row's right part may be a bar of its own that takes the press
+    let row = nth_named(ctx, name, nth, Some(pane))?;
+    Some(Rect::from_min_size(row.min, egui::vec2((row.width() * 0.35).min(120.0), row.height())))
 }
 
 /// The text box of the dialog that shows: the text field nearest the window's middle
@@ -2376,8 +2380,6 @@ fn dialog_field(ctx: &Context) -> Option<Rect> {
         .min_by(|a, b| a.center().distance(middle).total_cmp(&b.center().distance(middle)))
 }
 
-/// Where a shape is taken to move it, from its middle when the middle is not its own: the nearest point around it that
-/// is (an icon's middle may be hollow, and a press there takes what is behind it)
 /// Where a click takes shape `id` on screen: its centre, or the nearest point of it no other shape covers
 pub(super) fn shape_point(app: &SlideApp, id: ShapeId) -> Option<Rect> {
     let Some((dx, dy)) = grab(app, id) else { return shape(app, id).map(|rect| Rect::from_center_size(rect.center(), Vec2::ZERO)) };
@@ -2404,6 +2406,8 @@ fn hit_id(hit: &deckcraft_engine::tools::Hit) -> ShapeId {
     }
 }
 
+/// Where a shape is taken to move it, from its middle when the middle is not its own: the nearest point around it that
+/// is (an icon's middle may be hollow, and a press there takes what is behind it)
 fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
     let now = xfrm(app, id)?;
     let (cx, cy) = (now.x + now.w / 2.0, now.y + now.h / 2.0);
