@@ -1085,13 +1085,17 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
 
 /// Types the next character of a step's text: a new line is Enter
 fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: &str) {
-    // In an open menu (a colour's hex box) a letter typed alone is taken as the menu's mnemonic: it goes to the field as
-    // committed text instead, as an input method gives it
+    // In an open menu (a colour's hex box) one letter typed alone is taken as the menu's mnemonic: two characters go
+    // at a time there, which no mnemonic takes
     let in_menu = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
+    let rest: String = text.chars().skip(live.typed).take(2).collect();
     match text.chars().nth(live.typed) {
-        Some(c) if in_menu && c.is_alphanumeric() => host.inject_ime(ViewportId::ROOT, egui::ImeEvent::Commit(c.to_string())),
         Some('\n') => host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false),
         Some('\t') => host.inject_key(ViewportId::ROOT, Key::Tab, Mods::default(), false),
+        Some(_) if in_menu && rest.chars().count() == 2 && rest.chars().all(|c| c.is_ascii_alphanumeric()) => {
+            host.inject_text(ViewportId::ROOT, &rest);
+            live.typed += 1;
+        }
         Some(c) => host.inject_text(ViewportId::ROOT, &c.to_string()),
         None => {}
     }
