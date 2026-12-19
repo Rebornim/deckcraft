@@ -19,7 +19,7 @@ use deckcraft_model::ShapeId;
 use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use serde_json::{Value, json};
 
-use super::{AT_CELL, Find, cell_centre, find, label, landed, named, new_box, plan_route, preset, selected, shape, tab_named, table_at, thumb};
+use super::{AT_CELL, Find, cell_centre, find, label, landed, named, new_box, plan_route, preset, selected, tab_named, table_at, thumb};
 use crate::SlideApp;
 
 /// How a command is done through the window
