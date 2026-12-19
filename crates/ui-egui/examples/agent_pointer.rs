@@ -883,7 +883,7 @@ fn main() {
             h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             if shared {
                 let now = h.state().0.agent_trace(&h.ctx);
-                person(&mut **h, replies.get(), since.get(), &now, &mut did);
+                person(&mut h, replies.get(), since.get(), &now, &mut did);
             }
             h.step();
         },

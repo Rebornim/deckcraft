@@ -655,13 +655,7 @@ fn colour(app: &SlideApp, command: &str, params: &Value, opener: &str) -> Option
     let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
     match standard {
         Some((_, name)) => out.push(Step::click(At::Item((*name).to_owned()))),
-        // The hex box keeps the last colour typed: three clicks take all of it, as the window's own Ctrl+A selects
-        // shapes, not the box's text
-        None => {
-            out.push(Step::new(At::Field("More Colors…".to_owned(), Find::First), Do::Triple));
-            out.push(Step::new(At::Here, Do::Type(color)));
-            out.push(Step::key(Key::Enter, Mods::default(), "Enter"));
-        }
+        None => typed_field(&mut out, At::Field("More Colors…".to_owned(), Find::First), &color, true),
     }
     Some(out)
 }
