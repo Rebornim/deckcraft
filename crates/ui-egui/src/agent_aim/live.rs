@@ -836,7 +836,7 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         At::Item(name) => find(ctx, name, Find::Near(before)),
         At::Field(name, how) => field(ctx, name, *how, craft::ui::contract::Role::TEXT_INPUT),
         At::Choice(name) => field(ctx, name, Find::Lowest, craft::ui::contract::Role::COMBO_BOX),
-        At::Shape(id) => shape(app, *id).map(|rect| point(rect.center())),
+        At::Shape(id) => more::shape_point(app, *id),
         At::Cell(id, row, col) => cell_centre(app, *id, *row, *col).map(point),
         At::Thumb(index) => thumb(app, ctx, Some(*index)).map(|rect| point(rect.center())),
         At::NewBox => new_box(app, params),

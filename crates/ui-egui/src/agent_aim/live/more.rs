@@ -2371,6 +2371,14 @@ fn dialog_field(ctx: &Context) -> Option<Rect> {
 
 /// Where a shape is taken to move it, from its middle when the middle is not its own: the nearest point around it that
 /// is (an icon's middle may be hollow, and a press there takes what is behind it)
+/// Where a click takes shape `id` on screen: its centre, or the nearest point of it no other shape covers
+pub(super) fn shape_point(app: &SlideApp, id: ShapeId) -> Option<Rect> {
+    let Some((dx, dy)) = grab(app, id) else { return shape(app, id).map(|rect| Rect::from_center_size(rect.center(), Vec2::ZERO)) };
+    let now = xfrm(app, id)?;
+    let (x, y) = (now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy);
+    on_screen(app, x, y, 0.0, 0.0).map(|rect| Rect::from_center_size(rect.center(), Vec2::ZERO)).or_else(|| on_point(app, x, y))
+}
+
 fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
     let now = xfrm(app, id)?;
     let (cx, cy) = (now.x + now.w / 2.0, now.y + now.h / 2.0);
