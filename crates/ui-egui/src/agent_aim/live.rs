@@ -205,6 +205,8 @@ enum Do {
     Triple,
     /// Pressed here, dragged to the other place, let go
     DragTo(Box<At>),
+    /// The pointer goes to the place and rests on it without a click: what the control shows is already so
+    Look,
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +280,10 @@ pub(crate) struct Live {
     hover_until: f64,
     /// The step the pointer rests on
     resting: Option<usize>,
+    /// Until when a value just typed stays in its field before the next step (input time, seconds)
+    shown_until: f64,
+    /// The step whose place the pointer is on
+    on_step: Option<usize>,
     /// Frames an item has been looked for in its list
     searching: u16,
     /// The window's state before a command that changes only the window, put back when its way goes wrong
@@ -346,6 +352,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     let fresh = acting.as_ref().is_some_and(|(id, ..)| app.agent_live.as_ref().is_none_or(|live| live.id != *id));
     if fresh && let Some((id, command, params)) = acting {
         let mut live = start(app, ctx, id, command, params);
+        keys_on_shape(app, &mut live);
         // Before each show: a command whose clicks would break what the person is doing runs at once, quietly
         if live.noroute.is_none()
             && let Some(why) = shared::clash(app, ctx, &live)
@@ -368,6 +375,21 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     app.agent_live = Some(live);
 }
 
+/// Keys that act on the selected shape (Esc out of its text, Delete, select all, copy, cut, duplicate) are pressed with
+/// the pointer on that shape, where their keys show: only the keys a way starts with, before a click changes what is
+/// selected
+fn keys_on_shape(app: &SlideApp, live: &mut Live) {
+    let Some(state) = app.session.active() else { return };
+    let editing = state.selection.text.as_ref().filter(|text| !text.notes).map(|text| text.shape);
+    let Some(id) = editing.or_else(|| state.selection.shapes.first().copied()) else { return };
+    for step in live.steps.iter_mut().take_while(|step| matches!(step.act, Do::Key(..))) {
+        let on_shape = matches!(step.act, Do::Key(Key::Escape | Key::Delete | Key::A | Key::C | Key::X | Key::D, ..));
+        if on_shape && matches!(step.at, At::Here) {
+            step.at = At::Shape(id);
+        }
+    }
+}
+
 /// The way through the window for a command, and what it should come to
 fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: Value) -> Live {
     let mut live = Live {
@@ -386,6 +408,8 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         dwell: 0,
         hover_until: 0.0,
         resting: None,
+        shown_until: 0.0,
+        on_step: None,
         searching: 0,
         ui_before: None,
         typed: 0,
@@ -886,7 +910,8 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
                 let end = if step.done || live.pressed { step.to } else { place(app, ctx, to, Some(rect), &live.params) };
                 Some(end.map_or_else(|| Stop::Missing(name_of(to)), |end| Stop::Drag(vec![rect.center(), end.center()])))
             }
-            (Do::Type(_), Some(rect)) => Some(Stop::Hop(rect.center())),
+            (Do::Type(_) | Do::Look | Do::Key(..), Some(rect)) => Some(Stop::Hop(rect.center())),
+            (Do::Key(..), None) => None,
             (_, Some(rect)) if named => Some(Stop::Press(rect)),
             (_, Some(rect)) => Some(Stop::Click(rect.center())),
             // Not on screen yet: a step before brings it, and the pointer goes to it once it shows
@@ -911,12 +936,27 @@ fn name_of(at: &At) -> String {
 /// The keys the step being worked shows beside the pointer
 pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     let live = app.agent_live.as_ref()?;
-    // A key pressed before the pointer asked (a route that is one key) still shows once the route is done
-    let step = live.steps.iter().find(|step| !step.done).or_else(|| live.steps.iter().rev().find(|step| matches!(step.act, Do::Key(..))))?;
+    // A route that is only keys, pressed before the pointer asked, still shows them once it is done; a key of a
+    // longer route shows only while it is the step being worked, never again on the clicks after it
+    let only_keys = live.steps.iter().all(|step| matches!(step.act, Do::Key(..)));
+    let i = live.steps.iter().position(|step| !step.done);
+    let step = match i {
+        Some(i) => &live.steps[i],
+        None if only_keys => live.steps.last()?,
+        None => return None,
+    };
     match &step.act {
         Do::Key(_, _, shown) => Some(Keys::brief(*shown)),
-        Do::Click(mods) if mods.shift => Some(Keys::brief("Shift")),
-        Do::Click(mods) if mods.cmd || mods.ctrl => Some(Keys::brief("Ctrl")),
+        // A held key shows once the pointer is on the place it clicks with it, not while the click before still shows
+        Do::Click(mods) if i.is_some() && (live.resting == i || live.on_step == i) => {
+            if mods.shift {
+                Some(Keys::brief("Shift"))
+            } else if mods.cmd || mods.ctrl {
+                Some(Keys::brief("Ctrl"))
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }
@@ -926,6 +966,8 @@ const QUIET: u8 = 3;
 
 /// How long the pointer rests on a menu item before it clicks it, in seconds of real time
 const HOVER: f64 = 0.5;
+/// How long a short value just typed is held in its field before the next step, in seconds of real time
+const SHOWN: f64 = 0.45;
 /// Frames the pointer rests on a drag's start once pressed
 const PRESS: u8 = 6;
 
@@ -955,8 +997,15 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         live.quiet -= 1;
         return false;
     }
+    // A value just typed stays readable in its field before the next step takes it (Enter, OK)
+    if ctx.input(|input| input.time) < live.shown_until {
+        pointer::pause(ctx);
+        ctx.request_repaint();
+        return false;
+    }
     let host = WindowHost::of(ctx);
     let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
+    live.on_step = rect.filter(|rect| landed(ctx, rect.center())).map(|_| i);
     if let Some(waits) = search(ctx, &host, live, i) {
         return waits;
     }
@@ -968,7 +1017,10 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // clicks it, so the choice shows while its menu is still drawn
     let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some();
     let last = live.steps.iter().skip(i + 1).all(|step| step.done);
-    let rests = matches!(act, Do::Click(_)) && (matches!(live.steps[i].at, At::Item(_)) || open || last);
+    // A click that only opens the way on (a field typed in next, a list whose item is picked next) does not rest:
+    // the pick after it does
+    let leads_on = live.steps.get(i + 1).is_some_and(|next| matches!(next.act, Do::Type(_) | Do::Key(..)) || matches!(next.at, At::Item(_)));
+    let rests = matches!(act, Do::Look) || matches!(act, Do::Click(_)) && (matches!(live.steps[i].at, At::Item(_)) || last || (open && !leads_on));
     if rests && let Some(at) = rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
         if live.resting != Some(i) {
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
@@ -1018,13 +1070,25 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             type_next(ctx, &host, live, i, &text);
             pointer::pause(ctx);
         }),
+        // A key on a shape is pressed once the pointer is on it
+        Do::Key(..) if rect.is_some_and(|rect| !landed(ctx, rect.center())) => None,
         Do::Key(key, mods, _) => {
+            // Esc on the slide is the slide's: a ribbon button the last click left focused does not take it
+            if key == Key::Escape
+                && matches!(live.steps[i].at, At::Shape(_))
+                && let Some(focused) = ctx.memory(|memory| memory.focused())
+            {
+                ctx.memory_mut(|memory| memory.surrender_focus(focused));
+            }
             host.inject_key(ViewportId::ROOT, key, mods, false);
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
             Some(())
         }
+        Do::Look => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|_| {
+            live.steps[i].done = true;
+        }),
     };
     given.is_some()
 }
@@ -1103,6 +1167,10 @@ fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: 
     if live.typed >= text.chars().count() {
         live.typed = 0;
         live.steps[i].done = true;
+        // A short value (a colour, a width, a name) is held where it was typed; text that goes on at the caret is not
+        if text.chars().count() <= 24 && !text.contains('\n') && live.steps.get(i + 1).is_some() {
+            live.shown_until = ctx.input(|input| input.time) + SHOWN;
+        }
     }
 }
 
@@ -1204,7 +1272,10 @@ fn search(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> Option
         && let Some(opener) = live.steps[i - 1].rect
     {
         let at = Pos2::new(opener.center().x, opener.bottom() + 160.0);
-        host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -80.0), egui::MouseWheelUnit::Point, Mods::default());
+        // A list may open scrolled to where it was last left: it goes back to its top first, then down a step at a
+        // time, so an item above the shown part is found as well as one below
+        let down = if live.searching == 8 { 100_000.0 } else { -80.0 };
+        host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, down), egui::MouseWheelUnit::Point, Mods::default());
     }
     // The show waits while the place comes: it is a stop still to come
     pointer::pause(ctx);
@@ -1265,6 +1336,7 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
             }
         }
         Do::Double => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
+        Do::Look => live.steps[i].done = true,
     }
     if live.failed.is_some() {
         live.steps.iter_mut().for_each(|step| step.done = true);

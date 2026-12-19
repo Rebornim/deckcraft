@@ -550,7 +550,10 @@ fn tab_for(app: &SlideApp, command: &str, params: &Value, picking: bool) -> Opti
 
 /// A ribbon tab by the name the app's command list gives it: its id in the window's state and its name on screen
 fn tab_named(name: &str) -> Option<(&'static str, &'static str)> {
-    const SAME: [&str; 15] = [
+    const SAME: [&str; 18] = [
+        "Slide Master",
+        "Handout Master",
+        "Notes Master",
         "Home",
         "Insert",
         "Draw",

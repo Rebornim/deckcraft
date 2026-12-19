@@ -711,7 +711,21 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         return ok();
     }
     s.edit(|doc, sel| {
-        let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad("edit.delete", "no slide"))?;
+        // Shapes named by id on another slide than the one shown are deleted there
+        let holds = |shapes: &[Shape]| {
+            let mut hit = false;
+            deckcraft_model::walk(shapes, &mut |shape, _| hit |= ids.contains(&shape.id));
+            hit
+        };
+        let elsewhere = (sel.target == crate::Target::Slides && !doc.slides.get(sel.slide).is_some_and(|slide| holds(&slide.shapes)))
+            .then(|| doc.slides.iter().position(|slide| holds(&slide.shapes)))
+            .flatten();
+        let on = elsewhere.unwrap_or(sel.slide);
+        let shapes = match elsewhere {
+            Some(i) => doc.slides.get_mut(i).map(|slide| &mut Arc::make_mut(slide).shapes),
+            None => crate::shapes_mut(doc, sel),
+        }
+        .ok_or_else(|| bad("edit.delete", "no slide"))?;
         let mut before = Vec::new();
         deckcraft_model::walk(shapes, &mut |s, _| before.push(s.id));
         let n = remove_shapes(shapes, &ids);
@@ -722,7 +736,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         gone.extend(before.into_iter().filter(|i| !left.contains(i)));
         // Animations of deleted shapes go too.
         if sel.target == crate::Target::Slides
-            && let Some(sl) = doc.slides.get_mut(sel.slide)
+            && let Some(sl) = doc.slides.get_mut(on)
         {
             let sl = Arc::make_mut(sl);
             sl.animations.retain(|a| !gone.contains(&a.shape));

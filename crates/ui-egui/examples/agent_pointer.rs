@@ -280,7 +280,7 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("slide.go", json!({"index": 1})),
         ("shape.insert=box", json!({"preset": "roundRect", "rect": [520.0, 300.0, 260.0, 140.0], "text": "Box"})),
         ("shape.fill", json!({"color": "#1971C2"})),
-        ("shape.line", json!({"color": "#0B3D91", "width": 3.0})),
+        ("shape.line", json!({"color": "#F59F00", "width": 4.0})),
         ("shape.effects", json!({"shadow": "outer"})),
         ("shape.rotate", json!({"by": 15.0})),
         ("shape.move", json!({"dx": -80.0})),
@@ -389,7 +389,7 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("format.lineSpacing", json!({"lines": 1.5})),
         ("format.paragraph", json!({"spaceBefore": 12.0})),
         ("format.paragraphDialog", json!({"special": "hanging", "specialBy": 18.0})),
-        ("format.tabs", json!({"add": {"pos": 72.0, "align": "l"}})),
+        ("format.tabs", json!({"add": {"pos": 120.0, "align": "l"}})),
         ("format.alignCenter", json!({})),
         ("format.justify", json!({})),
         ("format.alignLeft", json!({})),
@@ -844,7 +844,15 @@ fn main() {
         (Some(scene), _) => dc5_calls(scene),
         (_, Some(scene)) => dc6_calls(scene),
         _ if bulk => bulk_calls(&stars.lock().unwrap()),
-        _ if tour => tour_calls().into_iter().take(to).skip(from - 1).collect(),
+        // The tester's Shapes list was left scrolled down by a shape picked near its end: one is picked through the
+        // window first, and taken out, so the list opens there as it did for them
+        _ if tour => [
+            ("shape.insert=warm", json!({"preset": "flowChartConnector", "rect": [40.0, 440.0, 40.0, 40.0]})),
+            ("edit.delete", json!({"ids": ["$warm"]})),
+        ]
+        .into_iter()
+        .chain(tour_calls().into_iter().take(to).skip(from - 1))
+        .collect(),
         _ if shared => shared_calls(),
         _ => old,
     };

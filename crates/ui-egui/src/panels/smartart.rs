@@ -56,7 +56,9 @@ pub(super) fn smartart(app: &mut SlideApp, ui: &mut Ui) {
             })
             .inner
             .unwrap_or_default();
-        let focused_row = rows.iter().find(|(_, out, _)| out.response.has_focus()).map(|(i, _, _)| *i);
+        // The row clicked counts as soon as it is clicked: Promote, Demote and Remove act on it
+        let focused_row =
+            rows.iter().find(|(_, out, _)| out.response.has_focus() || out.response.gained_focus() || out.response.clicked()).map(|(i, _, _)| *i);
         let index = focused_row.unwrap_or(active_row).min(d.nodes.len().saturating_sub(1));
         let buttons = Row::new()
             .show(ui, |ui, _| {

@@ -83,7 +83,7 @@ impl Plan {
 }
 
 /// Commands the window has no control for: they run as they are, with the pointer looking at what changed
-const NO_UI: [&str; 5] = ["animation.clear", "chart.options", "slide.rename", "chart.data", "shape.smoothCorners"];
+const NO_UI: [&str; 4] = ["animation.clear", "chart.options", "slide.rename", "chart.data"];
 
 /// Whether a command that [`super::ROUTES`] has a kind for is done here for these values
 pub(super) fn first(command: &str, params: &Value) -> bool {
@@ -250,6 +250,12 @@ fn file(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     Plan::ui(steps, Check::Opened(app.session.documents().len()))
 }
 
+fn sorted_ids(ids: &[ShapeId]) -> Vec<ShapeId> {
+    let mut ids = ids.to_vec();
+    ids.sort_by_key(|id| id.0);
+    ids
+}
+
 fn editing(app: &SlideApp) -> bool {
     app.session.active().is_some_and(|state| state.selection.text.as_ref().is_some_and(|text| !text.notes))
 }
@@ -268,7 +274,13 @@ fn edit(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         let first = *ids.first()?;
         let mut out: Vec<Step> =
             slide_of(app, first).filter(|slide| *slide != state.selection.slide).map(|slide| Step::click(At::Thumb(slide))).into_iter().collect();
+        // Already the selection: the pointer shows each shape without a click, which would start editing its text
+        let already = !add && !toggle && state.selection.text.is_none() && sorted_ids(&state.selection.shapes) == sorted_ids(&ids);
         for (i, id) in ids.iter().enumerate() {
+            if already {
+                out.push(Step::new(At::Shape(*id), Do::Look));
+                continue;
+            }
             let mods = if toggle {
                 CTRL
             } else if add || i > 0 {
@@ -645,11 +657,9 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let toggle = |name: &'static str, button: &str| {
         let now = flag_now(app, name);
         let want = on.unwrap_or(!now);
-        if want == now {
-            return None;
-        }
         let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
-        out.push(click(button));
+        // Already so: the pointer shows the control as it is, without a click that would turn it back
+        out.push(if want == now { Step::new(At::Named(button.to_owned(), Find::First), Do::Look) } else { click(button) });
         Plan::ui(out, Check::Flag(name, want))
     };
     let views = |button: &str, mode: ViewMode| {
@@ -713,13 +723,18 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "view.fit" if app.ui.zoom.is_some() => Plan::ui(vec![lowest("Fit slide to current window")], Check::Zoom(None)),
         "view.pane" => {
             let pane = p.get("pane").and_then(Value::as_str);
-            if pane.map(str::to_owned) == app.ui.pane {
-                return None;
-            }
             let mut out = Vec::new();
             match pane {
                 Some(pane) => open_pane(app, &mut out, pane)?,
                 None => out.push(Step::click(At::InPane("Close".to_owned(), 0))),
+            }
+            // The pane already shows (or none does): the pointer goes to its control and leaves it as it is
+            if pane.map(str::to_owned) == app.ui.pane {
+                let last = out.last_mut()?;
+                last.act = Do::Look;
+                if pane.is_none() {
+                    return None;
+                }
             }
             Plan::ui(out, Check::Pane(pane.map(str::to_owned)))
         }
@@ -733,7 +748,17 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click(if command == "view.slideMaster" { "Slide Master" } else { "Notes Master" }));
             Plan::doc(out)
         }
-        "view.closeMaster" => Plan::doc(vec![click("Close Master View")]),
+        "view.closeMaster" => {
+            // Its button is on the master's own tab, which another tab may have replaced
+            let shown = match app.session.active()?.selection.target {
+                deckcraft_engine::Target::Handout => "Handout Master",
+                deckcraft_engine::Target::NotesMaster => "Notes Master",
+                _ => "Slide Master",
+            };
+            let mut out: Vec<Step> = tab(app, shown).into_iter().collect();
+            out.push(click("Close Master View"));
+            Plan::doc(out)
+        }
         "review.spelling" | "review.accessibility" if only(p, &[]) => {
             let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
             if command == "review.spelling" {
@@ -1036,6 +1061,26 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             };
             out.extend(home_unless(app, &[]));
             out.extend([Step::click(At::Named("Arrange".to_owned(), Find::First)), item(entry)]);
+        }
+        // Edit Shape's Smooth Corners box, under its shapes
+        "shape.smoothCorners" if only(p, &["smoothing"]) => {
+            let smoothing = p.get("smoothing")?.as_f64()?;
+            out.extend(tab(app, "Shape Format"));
+            out.push(click("Edit Shape"));
+            // In the open menu three clicks take the box's text: Ctrl+A would reach the window and close the menu
+            out.push(Step::new(At::Field("Smooth Corners".to_owned(), Find::First), Do::Triple));
+            out.push(typed(&number(smoothing)));
+            out.push(key(Key::Enter, "Enter"));
+        }
+        // Action Settings, from Insert's Action menu: a link to the next slide, or none
+        "shape.action" if only(p, &["action"]) => {
+            let choice = match text("action")? {
+                "next" => "Hyperlink to:",
+                "none" => "None",
+                _ => return None,
+            };
+            out.extend(tab(app, "Insert"));
+            out.extend([click("Action"), item("Action Settings…"), click(choice), lowest("OK")]);
         }
         "shape.quickStyle" if only(p, &["index"]) => {
             out.extend(tab(app, "Shape Format"));
@@ -1471,8 +1516,23 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "insert.slideNumber" => out.push(click("Slide Number")),
         "insert.actionButton" if only(p, &["kind", "rect"]) => {
             p.get("rect")?;
-            out.extend([click("Shapes"), item(format!("Action Button: {}", text("kind")?))]);
+            // The shape the kind draws, by the name its tile shows; a kind that links to the next slide sets that link
+            // in Action Settings once it is drawn
+            let (shown, links) = match text("kind").unwrap_or("custom") {
+                "forward" | "next" => ("Go Forward or Next", true),
+                "information" => ("Get Information", false),
+                "movie" => ("Video", false),
+                "document" => ("Document", false),
+                "sound" => ("Sound", false),
+                "help" => ("Help", false),
+                "custom" => ("Custom", false),
+                _ => return None,
+            };
+            out.extend([click("Shapes"), item(format!("Action Button: {shown}"))]);
             out.push(Step::new(At::NewBox, Do::Drag));
+            if links {
+                out.extend([click("Action"), item("Action Settings…"), click("Hyperlink to:"), lowest("OK")]);
+            }
         }
         _ => return None,
     }
@@ -1678,12 +1738,23 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.extend([click("Change Chart Type"), item(kind.label())]);
         }
         "animation.add" if only(p, &["effect", "class"]) => {
-            if text("class").is_some_and(|class| !matches!(class, "entr" | "entrance")) {
-                return None;
-            }
-            let shown = deckcraft_model::anim::ANIMATIONS.iter().find(|row| Some(row.0) == text("effect"))?.1;
+            use deckcraft_model::anim::{ANIMATIONS, AnimClass};
+            let class = match text("class") {
+                None => None,
+                Some("emphasis" | "emph") => Some(AnimClass::Emphasis),
+                Some("exit") => Some(AnimClass::Exit),
+                Some("path" | "motion" | "motionPath") => Some(AnimClass::Path),
+                Some("media") => return None,
+                Some(_) => Some(AnimClass::Entrance),
+            };
+            let row = ANIMATIONS.iter().find(|row| Some(row.0) == text("effect") && class.is_none_or(|class| row.2 == class))?;
+            // The menu lists the classes in turn: an effect whose name an earlier class has too is that name's later row
+            let order = [AnimClass::Entrance, AnimClass::Emphasis, AnimClass::Exit, AnimClass::Path];
+            let rank = |class: AnimClass| order.iter().position(|at| *at == class).unwrap_or(order.len());
+            let before = ANIMATIONS.iter().filter(|other| other.1 == row.1 && rank(other.2) < rank(row.2)).count();
             out.extend(tab(app, "Animations"));
-            out.extend([click("Add Animation"), item(shown)]);
+            out.push(click("Add Animation"));
+            out.push(if before == 0 { item(row.1) } else { Step::click(At::Nth(row.1.to_owned(), before)) });
         }
         "animation.timing" if only(p, &["index", "start", "duration", "delay"]) => {
             let slide = state.doc.slides.get(state.selection.slide)?;
@@ -1722,10 +1793,8 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let slide = state.doc.slides.get(state.selection.slide)?;
             let at = p.get("index")?.as_u64()? as usize;
             let effect = slide.animations.get(at)?;
-            // A pane row is named by its shape: the effect must be its shape's first
-            if slide.animations.iter().position(|anim| anim.shape == effect.shape) != Some(at) {
-                return None;
-            }
+            // A pane row is named by its shape: the effect is its shape's row as many rows down as it has effects before it
+            let nth = slide.animations.iter().take(at).filter(|anim| anim.shape == effect.shape).count();
             let name = state.shape(effect.shape)?.name.clone();
             let entry = if command == "animation.remove" {
                 "Remove"
@@ -1738,7 +1807,7 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             };
             let mut out = Vec::new();
             open_pane(app, &mut out, "animation")?;
-            out.extend([Step::new(At::InPane(name, 0), Do::Context), item(entry)]);
+            out.extend([Step::new(At::InPane(name, nth), Do::Context), item(entry)]);
             return Plan::doc(out);
         }
         _ => return None,
@@ -2111,8 +2180,9 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             if guide.vertical { slide_point(pos, size.height * 0.04) } else { slide_point(size.width * 0.04, pos) }
         }
         At::ThumbHalf(index, lower) => {
+            // Near the thumbnail's edge, where the drop's line shows before or after it, not on its middle
             let rect = thumb(app, ctx, Some(*index))?;
-            let dy = rect.height() * 0.3;
+            let dy = rect.height() * 0.42;
             Some(point(rect.center() + Vec2::new(0.0, if *lower { dy } else { -dy })))
         }
         At::Placeholder(title) => {

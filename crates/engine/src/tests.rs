@@ -8686,3 +8686,17 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
 }
+
+#[test]
+fn deleting_by_id_reaches_a_shape_on_a_slide_not_shown() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "star5", "rect": [0, 0, 40, 40]})).unwrap();
+    let star = s.doc().unwrap().selection.shapes[0].0;
+    let on = s.doc().unwrap().selection.slide;
+    s.execute("slide.go", &json!({"index": 0})).unwrap();
+    let held = |s: &Session| s.doc().unwrap().doc.slides[on].shapes.iter().any(|x| x.id.0 == star);
+    assert!(held(&s));
+    s.execute("edit.delete", &json!({"ids": [star]})).unwrap();
+    assert!(!held(&s), "the star on the slide not shown is gone");
+}
