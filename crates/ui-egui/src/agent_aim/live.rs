@@ -1015,7 +1015,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         Do::Drag => rect.and_then(|rect| drag(&host, ctx, live, i, rect.left_top(), rect.right_bottom(), false)),
         // Typing at the caret starts once the pointer is on it; typing in a field it clicked, at once
         Do::Type(text) => (live.typed > 0 || rect.is_none_or(|rect| landed(ctx, rect.center()))).then(|| {
-            type_next(&host, live, i, &text);
+            type_next(ctx, &host, live, i, &text);
             pointer::pause(ctx);
         }),
         Do::Key(key, mods, _) => {
@@ -1084,8 +1084,12 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
 }
 
 /// Types the next character of a step's text: a new line is Enter
-fn type_next(host: &WindowHost, live: &mut Live, i: usize, text: &str) {
+fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: &str) {
+    // In an open menu (a colour's hex box) a letter typed alone is taken as the menu's mnemonic: it goes to the field as
+    // committed text instead, as an input method gives it
+    let in_menu = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
     match text.chars().nth(live.typed) {
+        Some(c) if in_menu && c.is_alphanumeric() => host.inject_ime(ViewportId::ROOT, egui::ImeEvent::Commit(c.to_string())),
         Some('\n') => host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false),
         Some('\t') => host.inject_key(ViewportId::ROOT, Key::Tab, Mods::default(), false),
         Some(c) => host.inject_text(ViewportId::ROOT, &c.to_string()),
@@ -1207,7 +1211,7 @@ fn search(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> Option
 /// pointer never landed on fails the way
 fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
     match live.steps[i].act.clone() {
-        Do::Type(text) => type_next(host, live, i, &text),
+        Do::Type(text) => type_next(ctx, host, live, i, &text),
         Do::Key(key, mods, _) => {
             host.inject_key(ViewportId::ROOT, key, mods, false);
             live.steps[i].done = true;
