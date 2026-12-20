@@ -375,11 +375,7 @@ pub struct Outcome {
 /// to go
 pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     // Find shows in its own box here: the agent's Find is acted out, though it only reads
-    let told = egui::Id::new("deckcraft agent pointer reads shown");
-    if !ctx.data(|data| data.get_temp::<bool>(told).unwrap_or(false)) {
-        pointer::act_out_reads(ctx, &["text.find"]);
-        ctx.data_mut(|data| data.insert_temp(told, true));
-    }
+    pointer::act_out_reads(ctx, &["text.find"]);
     if let Some(mut live) = app.agent_live.take() {
         fade_ring(app, ctx, &mut live);
         app.agent_live = Some(live);
@@ -1245,42 +1241,13 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     if rect.is_some() {
         live.searching = 0;
     }
-    // The pick: a menu's or gallery's item, a dialog's button, the last click: the pointer rests on it, lit, before it
-    // clicks it, so the choice shows while its menu is still drawn
-    let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some();
-    let last = live.steps.iter().skip(i + 1).all(|step| step.done);
-    // A click that only opens the way on (a field typed in next, a list whose item is picked next) does not rest:
-    // the pick after it does
-    // Esc after it only closes what the click left: the click is a pick
-    let leads_on = live.steps.get(i + 1).is_some_and(|next| {
-        matches!(next.act, Do::Type(_)) || matches!(next.act, Do::Key(key, ..) if key != Key::Escape) || matches!(next.at, At::Item(_))
-    });
-    // A click with a key held rests too, so the key shows on the place before the click
-    let held = matches!(act, Do::Click(mods) if mods.shift || mods.cmd || mods.ctrl);
-    // A click in a slide show or reading view ends or changes what fills the window: it rests too, so the control shows
-    // lit before it goes
-    let rests = matches!(act, Do::Look)
-        || held
-        || matches!(act, Do::Click(_))
-            && (matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) || last || (open && !leads_on) || app.show.is_some());
+    let rests = rests(app, ctx, live, i);
     if rests && let Some(at) = rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)) {
         if live.resting != Some(i) {
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
             live.resting = Some(i);
             // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment
-            let rest = if matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) {
-                HOVER
-            } else if matches!(act, Do::Look) {
-                LOOK
-            } else if at.y > ctx.content_rect().bottom() - STATUS_BAR
-                || (matches!(live.steps[i].at, At::InPane(..)) && app.ui.pane.as_deref() == Some("designer"))
-            {
-                // The status bar's buttons and the design ideas' cards are pictures alone: the pointer rests until the
-                // window's own tooltip names it
-                TOOLTIP
-            } else {
-                PICK
-            };
+            let rest = rest_time(app, ctx, &live.steps[i], at);
             live.hover_until = ctx.input(|i| i.time) + rest;
             pointer::pause(ctx);
             return true;
@@ -1320,10 +1287,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             }
             live.ringing = Some((i, at, ctx.input(|i| i.time)));
             live.clicked_at = Some((at, ctx.input(|i| i.time)));
-            // A dialog's button whose dialog Esc closes next: what it did shows in the dialog a moment first
-            if crate::dialogs::top_dialog(ctx).is_some() && live.steps.get(i + 1).is_some_and(|next| matches!(next.act, Do::Key(Key::Escape, ..))) {
-                live.shown_until = ctx.input(|input| input.time) + SHOWN;
-            }
+            hold_before_esc(ctx, live, i);
             live.steps[i].done = true;
             live.hold = true;
             live.quiet = QUIET;
@@ -1363,16 +1327,8 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         }),
         // A key on a shape is pressed once the pointer is on it
         Do::Key(..) if rect.is_some_and(|rect| !landed(ctx, rect.center())) => None,
-        // A way that starts with a key shows it beside the pointer a moment first: pressed at once, what it closes (a
-        // show) would be gone before its key showed
-        Do::Key(..) if i == 0 && !live.key_shown.is_some_and(|(step, since)| step == i && ctx.input(|input| input.time) - since >= KEY_LEAD) => {
-            if live.key_shown.is_none_or(|(step, _)| step != i) {
-                live.key_shown = Some((i, ctx.input(|input| input.time)));
-            }
-            pointer::pause(ctx);
-            ctx.request_repaint();
-            None
-        }
+        // A way that starts with a key shows it beside the pointer a moment first
+        Do::Key(..) if i == 0 && key_lead(ctx, live, i) => None,
         Do::Key(key, mods, _) => {
             // Esc and the arrows on the slide are the slide's: a ribbon button the last click left focused does not take
             // them
@@ -1483,6 +1439,67 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
     let ahead = (at - from).dot(line) / length;
     let off = ((at - from) - line * (ahead / length)).length();
     ahead > 0.0 && ahead <= length && off < 2.0
+}
+
+/// Whether step `i`'s click rests on its place, lit, before it clicks
+fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
+    // The pick: a menu's or gallery's item, a dialog's button, the last click: the pointer rests on it, lit, before it
+    // clicks it, so the choice shows while its menu is still drawn
+    let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some();
+    let last = live.steps.iter().skip(i + 1).all(|step| step.done);
+    // A click that only opens the way on (a field typed in next, a list whose item is picked next) does not rest:
+    // the pick after it does
+    // Esc after it only closes what the click left: the click is a pick
+    let leads_on = live.steps.get(i + 1).is_some_and(|next| {
+        matches!(next.act, Do::Type(_)) || matches!(next.act, Do::Key(key, ..) if key != Key::Escape) || matches!(next.at, At::Item(_))
+    });
+    // A click with a key held rests too, so the key shows on the place before the click
+    let held = matches!(live.steps[i].act, Do::Click(mods) if mods.shift || mods.cmd || mods.ctrl);
+    // A click in a slide show or reading view ends or changes what fills the window: it rests too, so the control shows
+    // lit before it goes
+    matches!(live.steps[i].act, Do::Look)
+        || held
+        || matches!(live.steps[i].act, Do::Click(_))
+            && (matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) || last || (open && !leads_on) || app.show.is_some())
+}
+
+/// How long the pointer rests on step `step`'s place, at `at`, before it clicks
+fn rest_time(app: &SlideApp, ctx: &Context, step: &Step, at: Pos2) -> f64 {
+    if matches!(step.at, At::Item(_) | At::Grid(..)) {
+        HOVER
+    } else if matches!(step.act, Do::Look) {
+        LOOK
+    } else if at.y > ctx.content_rect().bottom() - STATUS_BAR
+        || (matches!(step.at, At::InPane(..)) && app.ui.pane.as_deref() == Some("designer"))
+    {
+        // The status bar's buttons and the design ideas' cards are pictures alone: the pointer rests until the window's
+        // own tooltip names it
+        TOOLTIP
+    } else {
+        PICK
+    }
+}
+
+/// Whether a way's first key still shows beside the pointer before it is pressed: pressed at once, what it closes (a
+/// show) would be gone before its key showed
+fn key_lead(ctx: &Context, live: &mut Live, i: usize) -> bool {
+    let now = ctx.input(|input| input.time);
+    if live.key_shown.is_none_or(|(step, _)| step != i) {
+        live.key_shown = Some((i, now));
+    }
+    let waiting = live.key_shown.is_some_and(|(_, since)| now - since < KEY_LEAD);
+    if waiting {
+        pointer::pause(ctx);
+        ctx.request_repaint();
+    }
+    waiting
+}
+
+/// A dialog's button whose dialog Esc closes next: what it did shows in the dialog a moment first
+fn hold_before_esc(ctx: &Context, live: &mut Live, i: usize) {
+    if crate::dialogs::top_dialog(ctx).is_some() && live.steps.get(i + 1).is_some_and(|next| matches!(next.act, Do::Key(Key::Escape, ..))) {
+        live.shown_until = ctx.input(|input| input.time) + SHOWN;
+    }
 }
 
 /// Esc while a menu still shows, a few presses at most, each held a moment so it shows; done once none shows
