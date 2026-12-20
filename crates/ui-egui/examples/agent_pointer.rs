@@ -647,30 +647,30 @@ fn shared_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("slide.inspect", json!({})),
         // 11: locked: the person's clicks between commands and during this one are refused
         ("shape.fill", json!({"ids": ["$b"], "color": "#7a3bd0"})),
-        // 12: the lock is off again; the agent's own shape, selected by it
-        ("shape.insert=c", json!({"preset": "rect", "rect": [100.0, 300.0, 120.0, 80.0]})),
-        // 13: the person picked the slide's thumbnail: the agent's Delete takes its own shape, never the person's slide
-        ("edit.delete", json!({})),
-        // 14: a select that ends with nothing selected is an error
-        ("edit.select", json!({"ids": []})),
-        // 15, 16: the agent's text box, its cursor at the end of the text
+        // 12, 13: the lock is off again; the agent's text box, its cursor at the end of the text
         ("insert.textBox=d", json!({"rect": [300.0, 300.0, 240.0, 50.0], "text": "Agent box"})),
         ("text.edit", json!({"id": "$d", "end": true})),
-        // 17: the person moved the text cursor into another shape: the agent's typing goes nowhere, with an error
+        // 14: the person moved the text cursor into their own text: the agent's typing goes nowhere, with an error
         ("text.insert", json!({"text": " agent"})),
-        // 18, 19: the person changed the deck after the agent's insert: the agent's undo would take back theirs
+        // 15, 16: the person changed the deck after the agent's insert: the agent's undo would take back theirs
         ("shape.insert=e", json!({"preset": "ellipse", "rect": [600.0, 300.0, 80.0, 80.0]})),
         ("edit.undo", json!({})),
-        // 20, 21: the agent takes back its own change: no notice of the person's undo
+        // 17, 18: the agent takes back its own change: no notice of the person's undo
         ("shape.fill", json!({"ids": ["$e"], "color": "#2f9e44"})),
         ("edit.undo", json!({})),
-        // 22-24: a shape undone; the next one gets a new id
+        // 19-21: a shape undone; the next one gets a new id
         ("shape.insert=f", json!({"preset": "rect", "rect": [700.0, 100.0, 60.0, 60.0]})),
         ("edit.undo", json!({})),
         ("shape.insert=g", json!({"preset": "rect", "rect": [700.0, 200.0, 60.0, 60.0]})),
-        // 25, 26: Esc while the agent drags a triangle out: nothing of it stays
+        // 22, 23: Esc while the agent drags a triangle out: nothing of it stays
         ("shape.insert=h", json!({"preset": "triangle", "rect": [780.0, 300.0, 150.0, 100.0]})),
         ("agent.resume", json!({})),
+        // 24, 25: the agent's own shape; the person picked the slide's thumbnail: the agent's Delete takes its own
+        // shape, never the person's slide
+        ("shape.insert=c", json!({"preset": "rect", "rect": [100.0, 300.0, 120.0, 80.0]})),
+        ("edit.delete", json!({})),
+        // 26: a select that ends with nothing selected is an error
+        ("edit.select", json!({"ids": []})),
         // 27: the deck as it ends
         ("slide.inspect", json!({})),
     ]
@@ -736,7 +736,7 @@ fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usiz
         println!("PERSON unlocks their input");
         h.state_mut().0.ui.agent_lock = false;
     }
-    if once(14, replies == 13 && since == 2) {
+    if once(14, replies == 25 && since == 2) {
         println!("PERSON selects the slide's thumbnail");
         let app = &mut h.state_mut().0;
         if let Some(state) = app.session.active_mut() {
@@ -746,7 +746,7 @@ fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usiz
             state.selection.slides = slide.into_iter().collect();
         }
     }
-    if once(15, replies == 16 && since == 2) {
+    if once(15, replies == 14 && since == 2) {
         println!("PERSON clicks into their own text box's text");
         let app = &mut h.state_mut().0;
         let _ = app.session.execute("insert.textBox", &json!({"rect": [100.0, 420.0, 300.0, 50.0], "text": "Person title"}));
@@ -758,12 +758,12 @@ fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usiz
                 deckcraft_engine::Selection { slide: state.selection.slide, shapes: vec![theirs], text: Some(text), ..Default::default() };
         }
     }
-    if once(16, replies == 18 && since == 2) {
+    if once(16, replies == 16 && since == 2) {
         println!("PERSON changes the deck");
         let app = &mut h.state_mut().0;
         let _ = app.session.execute("slide.notes", &json!({"text": "The person's note"}));
     }
-    if once(17, replies == 25 && trace.contains("pressed=true")) {
+    if once(17, replies == 22 && trace.contains("pressed=true")) {
         println!("PERSON Esc mid-drag");
         h.key_press(egui::Key::Escape);
     }
@@ -1053,7 +1053,7 @@ fn main() {
             ("REFUSED mid-route, locked between and mid-route", count("REFUSED") >= 3),
             ("QUIET with the button held and on the person's tab", count("QUIET") >= 2),
             ("STOPPED by Esc, then refused", count("STOPPED") >= 2),
-            ("RESUMED", count("RESUMED") == 1),
+            ("RESUMED twice", count("RESUMED") == 2),
             ("NOTICE of the person's undo", notices == 1),
             ("lock off again", !h.state().0.ui.agent_lock),
         ];
@@ -1065,19 +1065,19 @@ fn main() {
             // 1: the person's slide stays; the agent's own shape went; nothing selected is an error
             (
                 "agent's id-less Delete took its own shape, not the person's slide",
-                !error(13) && facts(13).map(|f| f.0) == facts(12).map(|f| f.0) && facts(13).map(|f| f.1) == facts(12).map(|f| f.1.saturating_sub(1)),
+                !error(25) && facts(25).map(|f| f.0) == facts(24).map(|f| f.0) && facts(25).map(|f| f.1) == facts(24).map(|f| f.1.saturating_sub(1)),
             ),
-            ("select of nothing is an error", error(14)),
+            ("select of nothing is an error", error(26)),
             // 2: the agent's typing never lands in the person's text
-            ("typing after the person moved the cursor is an error and lands nowhere", error(17) && facts(17).is_some_and(|f| !f.2)),
+            ("typing after the person moved the cursor is an error and lands nowhere", error(14) && facts(14).is_some_and(|f| !f.2)),
             // 3: the agent's undo never takes back the person's change
-            ("agent's undo refused over the person's change", error(19) && facts(19).map(|f| f.1) == facts(18).map(|f| f.1)),
+            ("agent's undo refused over the person's change", error(16) && facts(16).map(|f| f.1) == facts(15).map(|f| f.1)),
             // 9: the agent's own undo is no notice of the person's
-            ("agent's own undo works and is no notice", !error(21) && notices == 1),
+            ("agent's own undo works and is no notice", !error(18) && notices == 1),
             // 5: an undone shape's id is not given again
-            ("a new shape's id is never an undone one's", id(22).is_some() && id(24).is_some() && id(22) != id(24)),
+            ("a new shape's id is never an undone one's", id(19).is_some() && id(21).is_some() && id(19) != id(21)),
             // 6: Esc mid-drag leaves nothing of the shape
-            ("Esc mid-drag leaves no half-made shape", error(25) && facts(27).map(|f| f.1) == facts(24).map(|f| f.1)),
+            ("Esc mid-drag leaves no half-made shape", error(22) && facts(23).map(|f| f.1) == facts(21).map(|f| f.1)),
         ];
         for (check, ok) in later {
             println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
