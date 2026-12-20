@@ -126,6 +126,17 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                             row.push(String::new());
                         }
                     }
+                    // The last category or series goes; one of each always stays
+                    if clicked(&Button::new(Word::plain(tl!("Remove Row"))).show(ui)) && model.cells.len() > 2 {
+                        model.cells.pop();
+                        changed = true;
+                    }
+                    if clicked(&Button::new(Word::plain(tl!("Remove Series"))).show(ui)) && model.cells.first().is_some_and(|row| row.len() > 2) {
+                        for row in &mut model.cells {
+                            row.pop();
+                        }
+                        changed = true;
+                    }
                 });
                 if changed {
                     fields.set("grid", FieldValue::Json(json!(model.cells)));

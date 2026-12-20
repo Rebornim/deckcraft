@@ -61,6 +61,8 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
             return Some(work);
         }
         work.whole = true;
+        // Each click rings as the window is given it, never as the pointer arrives
+        work.rings = true;
         work.stops = live::stops(app, ctx);
         if work.stops.is_empty() {
             work.stops = vec![Stop::Stay];

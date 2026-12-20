@@ -581,7 +581,8 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(key(Key::Escape, "Esc"));
             Plan::doc(out).map(Plan::lenient)
         }
-        "slide.fromOutline" if only(p, &["text"]) => {
+        // Plain text is what the dialog takes: headings as markdown have no way through it
+        "slide.fromOutline" if only(p, &["text", "markdown"]) && p.get("markdown").and_then(Value::as_bool) != Some(true) => {
             let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
             out.extend([click("New Slide options"), item("Slides from Outline…"), Step::click(At::Field("Outline".to_owned(), Find::First))]);
             out.push(typed(text("text")?));
@@ -713,7 +714,8 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             if app.ui.view == mode {
                 return Plan::ui(out, Check::View(mode));
             }
-            out.push(Step::click(At::Tab("View")));
+            // The ribbon is as it was before reading view: its View tab is clicked only when another shows
+            out.extend(tab(app, "View"));
         } else {
             out.extend(app.show.is_some().then(|| key(Key::Escape, "Esc")));
             out.extend(tab(app, "View"));
@@ -1299,6 +1301,8 @@ fn effects(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         out.extend(tab(app, "Shape Format"));
         out.extend([click("Shape Effects"), item("Glow"), item(format!("{r} pt glow")), item("Glow Colors")]);
         swatch(out, &color);
+        // The typed colour leaves the menus open: Esc closes each, as a person does
+        out.push(Step::new(At::Here, Do::Shut));
         return Some(());
     }
     let pick = |rows: &[(&str, &str)]| rows.iter().find(|(id, _)| Some(*id) == value.as_str()).map(|(_, shown)| (*shown).to_owned());
@@ -1599,9 +1603,7 @@ fn made_chart(out: &mut Vec<Step>, p: &Value) -> Option<()> {
         if data.get("series").is_none() {
             data["series"] = made.series.iter().map(|one| json!({"name": one.name, "values": one.values})).collect();
         }
-        // A sheet smaller than the one it opens with is not made through it: the chart is made, and the window's
-        // result is checked
-        let _ = sheet(out, &made, &data);
+        sheet(out, &made, &data)?;
     }
     Some(())
 }
@@ -1723,10 +1725,9 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             typed_field(&mut out, At::Field("Address:".to_owned(), Find::Lowest), text("url")?, false);
             out.push(lowest("OK"));
         }
-        // The dialog always names its language (English unless changed) and updating: other values have no way through it
-        // The dialog opens on English (United States) and the first format, and always names its language: a call that
-        // names none has no way through it
-        "insert.dateTime" if text("language") == Some("en-US") && only(p, &["format", "language", "update"]) => {
+        // The dialog opens on English (United States), the first format and updating, and always sends its language:
+        // a call that names no language gets the dialog's, and is checked against what the dialog sends
+        "insert.dateTime" if text("language").is_none_or(|language| language == "en-US") && only(p, &["format", "language", "update"]) => {
             out.push(click("Date & Time"));
             let format = text("format").unwrap_or("datetime1");
             if format != "datetime1" {
@@ -1734,10 +1735,14 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                 let sample = rows.iter().find(|(kind, _)| *kind == format)?.1.clone();
                 out.push(Step::click(At::Named(sample, Find::Lowest)));
             }
-            if p.get("update").and_then(Value::as_bool) == Some(false) {
+            let update = p.get("update").and_then(Value::as_bool).unwrap_or(true);
+            if !update {
                 out.push(Step::click(At::Check("Update automatically".to_owned())));
             }
             out.push(lowest("OK"));
+            let mut plan = Plan::doc(out)?.lenient();
+            plan.chain = Some(vec![(command.to_owned(), json!({"format": format, "update": update, "language": "en-US"}))]);
+            return Some(plan);
         }
         "insert.slideNumber" => out.push(click("Slide Number")),
         "insert.zoom" if only(p, &["kind", "slides", "sections"]) => zoom(app, &mut out, p)?,
@@ -1920,9 +1925,11 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         ("right", "Right Border"),
         ("insideH", "Inside Horizontal Border"),
         ("insideV", "Inside Vertical Border"),
+        ("diagDown", "Diagonal Down Border"),
+        ("diagUp", "Diagonal Up Border"),
     ];
     let shown = which.iter().find(|(id, _)| Some(*id) == p.get("which").and_then(Value::as_str))?.1;
-    if !only(p, &["which", "color", "width", "cells"]) {
+    if !only(p, &["which", "color", "width", "cells", "dash"]) {
         return None;
     }
     out.extend(tab(app, "Table Design"));
@@ -1950,6 +1957,14 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
             out.push(click("Borders"));
         }
         out.extend([item("Pen Weight"), item(format!("{width} pt"))]);
+    }
+    if let Some(dash) = p.get("dash").and_then(Value::as_str) {
+        let rows = [("solid", "Solid"), ("dash", "Dash"), ("sysDot", "Dot"), ("dashDot", "Dash Dot"), ("lgDash", "Long Dash")];
+        let style = rows.iter().find(|(id, _)| *id == dash)?.1;
+        if !std::mem::take(&mut open) {
+            out.push(click("Borders"));
+        }
+        out.extend([item("Pen Style"), item(style)]);
     }
     if !open {
         out.push(click("Borders"));
@@ -2241,19 +2256,17 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         out.push(Step::click(At::Nth("Diagram text".to_owned(), index)));
     };
     match command {
-        // A node with its text after the last one: Enter at the end of the last row in the text pane adds the row, and
-        // its text is typed there
         // A node with its text after the last one: the text pane's + Add on the last row, the text typed in the row it
-        // adds, and a click back on the row above, which ends the typing and keeps the text
+        // adds, and a click on the diagram on the slide, which ends the typing and keeps the text without touching a row
         "smartArt.addNode" if only(p, &["text"]) && text("text").is_some_and(|text| !text.is_empty()) => {
-            let (_, d) = graphic?;
+            let (gid, d) = graphic?;
             let last = d.nodes.len().checked_sub(1)?;
             if d.nodes[last].level != 0 {
                 return None;
             }
             out.extend(tab(app, "Diagram Design"));
             in_text_pane(&mut out, last);
-            out.extend([lowest("+ Add"), typed(text("text")?), Step::click(At::Nth("Diagram text".to_owned(), last))]);
+            out.extend([lowest("+ Add"), typed(text("text")?), Step::click(At::Shape(gid))]);
         }
         "smartArt.addNode" if only(p, &["position"]) => {
             graphic?;
@@ -2424,22 +2437,20 @@ fn comments(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "comment.add" if only(p, &["text", "id", "x", "y"]) => {
             let state = app.session.active()?;
             let id = named(p).first().copied();
-            let mut selected = state.selection.shapes.clone();
             if let Some(id) = id {
                 out.extend(select_one(app, id));
-                selected = vec![id];
             }
-            let want = selected.first().copied();
             let at = p.get("x").and_then(Value::as_f64).zip(p.get("y").and_then(Value::as_f64));
-            // At a point: the slide's own menu opened there, which places it there, on the shape a right click there
-            // leaves selected; else the Review tab's, which places it at the slide's corner
-            let hit = at.map(|(x, y)| app.session.hit_test(deckcraft_engine::geom::Point::new(x, y), 0.0).map(|hit| hit_id(&hit)));
-            let on = hit.map(|hit| if hit.is_some_and(|hit| selected.contains(&hit)) { want } else { hit });
+            // At a point: the slide's own menu opened right there, which places the comment where it was opened; else
+            // the Review tab's, which places it at the slide's corner
             match at {
-                Some((x, y)) if on == Some(want) && state.selection.text.is_none() => {
+                Some((x, y)) => {
+                    if state.selection.text.as_ref().is_some_and(|text| !text.notes) {
+                        out.push(key(Key::Escape, "Esc"));
+                    }
                     out.extend([Step::context(At::SlidePoint(x, y)), item("New Comment")]);
                 }
-                _ => {
+                None => {
                     out.extend(tab(app, "Review"));
                     out.push(click("New Comment"));
                 }
@@ -2634,8 +2645,7 @@ fn sheet(out: &mut Vec<Step>, chart: &deckcraft_model::chart::Chart, p: &Value) 
         want.push(row);
     }
     let (rows, cols) = (chart.categories.len() + 1, chart.series.len() + 1);
-    // The sheet only grows: a smaller one is not made through it
-    if want.len() < rows || want[0].len() < cols {
+    if want.len() < 2 || want[0].len() < 2 {
         return None;
     }
     let now = |row: usize, col: usize| -> String {
@@ -2655,8 +2665,14 @@ fn sheet(out: &mut Vec<Step>, chart: &deckcraft_model::chart::Chart, p: &Value) 
     for _ in rows..want.len() {
         out.push(lowest("+ Row"));
     }
+    for _ in want.len()..rows {
+        out.push(lowest("Remove Row"));
+    }
     for _ in cols..want[0].len() {
         out.push(lowest("+ Series"));
+    }
+    for _ in want[0].len()..cols {
+        out.push(lowest("Remove Series"));
     }
     for (row, cells) in want.iter().enumerate() {
         for (col, cell) in cells.iter().enumerate() {
