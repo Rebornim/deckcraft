@@ -2862,14 +2862,16 @@ fn grab(app: &SlideApp, id: ShapeId) -> Option<(f64, f64)> {
             }
         }
     }
-    // A thin outline (an icon's stroke): the point of it nearest the centre that a press takes, looked for finely
+    // A thin outline (an icon's stroke): the point of it nearest the centre that a press takes, looked for finely. The
+    // canvas takes a press within 4 screen pixels of what is drawn; half of that is asked here, so the press still lands
+    let tol = 2.0 / app.canvas_view.zoom.max(0.01);
     let mut best: Option<(f64, f64, f64)> = None;
     for gy in -24..=24i32 {
         for gx in -24..=24i32 {
             let (dx, dy) = (f64::from(gx) * now.w / 50.0, f64::from(gy) * now.h / 50.0);
             let at = deckcraft_engine::geom::Point::new(cx + dx, cy + dy);
             let near = |ox: f64, oy: f64| {
-                app.session.press_hit(deckcraft_engine::geom::Point::new(at.x + ox, at.y + oy), 0.0).is_some_and(|hit| hit_id(&hit) == id)
+                app.session.press_hit(deckcraft_engine::geom::Point::new(at.x + ox, at.y + oy), tol).is_some_and(|hit| hit_id(&hit) == id)
             };
             if near(0.0, 0.0) && (near(-1.0, 0.0) || near(1.0, 0.0)) && (near(0.0, -1.0) || near(0.0, 1.0)) {
                 let d = dx.hypot(dy);
