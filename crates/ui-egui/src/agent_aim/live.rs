@@ -332,6 +332,8 @@ pub(crate) struct Live {
     held_end: Option<usize>,
     /// The step being looked for, and since when (input time): a slow frame does not cut the search short
     sought: Option<(usize, f64)>,
+    /// Where the pointer was when the last step was tried
+    last_at: Option<Pos2>,
 }
 
 impl Live {
@@ -518,6 +520,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         key_shown: None,
         held_end: None,
         sought: None,
+        last_at: None,
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -1282,8 +1285,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         ctx.request_repaint();
         return false;
     }
+    let still = steady(ctx, live);
     let given = match act {
-        Do::Click(mods) => rect.and_then(|rect| on_it(ctx, rect)).map(|at| {
+        Do::Click(mods) => rect.and_then(|rect| on_it(ctx, rect, still)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
             if live.rung != Some(i) {
                 pointer::clicked(ctx, at);
@@ -1407,7 +1411,10 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
     // A move only when the pointer moved: input queued every frame would keep the window from ever being idle, and
     // the pointer steps only then
     let at = at.unwrap_or(to);
-    let moved = live.moved_to.is_none_or(|last| last.distance(at) > 0.5);
+    // The pointer went on past its drag's end, which was a hair off where the window puts it (a size the window
+    // rounds): it is let go at its end, not dragged along to the pointer's next place
+    let past = pointer::stop_now(ctx).is_some_and(|now| now >= stop_after(live, i));
+    let moved = !past && live.moved_to.is_none_or(|last| last.distance(at) > 0.5);
     if moved {
         host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
         live.moved_to = Some(at);
@@ -1420,7 +1427,7 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
         pointer::pause(ctx);
         return None;
     }
-    if landed(ctx, to) || ending {
+    if landed(ctx, to) || ending || past {
         host.inject_release(ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
         host.inject_click(ViewportId::ROOT, to, PointerButton::Primary, 0, Mods::default(), false);
         live.pressed = false;
@@ -1446,11 +1453,20 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
 
 /// Where the pointer clicks `rect`: its centre once the pointer landed there, or where the pointer stands on it when the
 /// control moved a little under it (a dialog that grew by a row)
-fn on_it(ctx: &Context, rect: Rect) -> Option<Pos2> {
+fn on_it(ctx: &Context, rect: Rect, steady: bool) -> Option<Pos2> {
     if landed(ctx, rect.center()) {
         return Some(rect.center());
     }
-    now_at(ctx).0.filter(|now| rect.shrink(2.0).contains(*now))
+    now_at(ctx).0.filter(|now| steady && rect.shrink(2.0).contains(*now))
+}
+
+/// Whether the pointer stands still, as at the end of its way to a place, not on its way across it: where it was the
+/// frame before
+fn steady(ctx: &Context, live: &mut Live) -> bool {
+    let now = now_at(ctx).0;
+    let still = now.is_some() && now == live.last_at;
+    live.last_at = now;
+    still
 }
 
 /// Whether step `i`'s click rests on its place, lit, before it clicks
@@ -1850,7 +1866,7 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
         },
         // A control that settled a hair off where the pointer went (a dialog still laying out) is clicked where the pointer
         // stands on it
-        Do::Click(mods) => match live.steps[i].rect.and_then(|rect| on_it(ctx, rect)) {
+        Do::Click(mods) => match live.steps[i].rect.and_then(|rect| on_it(ctx, rect, true)) {
             Some(at) => {
                 host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
                 pointer::clicked(ctx, at);
