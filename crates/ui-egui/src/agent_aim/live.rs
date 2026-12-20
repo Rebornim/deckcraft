@@ -1174,7 +1174,7 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize) {
     // at most.
     let clicks = matches!(live.steps[i].act, Do::Click(_) | Do::Double | Do::Triple | Do::Context | Do::Look);
     let stop = pointer::stop_now(ctx);
-    let own = clicks && stop.is_some_and(|now| now + 1 == stop_after(live, i)) && live.steps[i].rect.is_some_and(|rect| landed(ctx, rect.center()));
+    let own = clicks && stop.is_some_and(|now| now + 1 == stop_after(live, i)) && live.steps[i].rect.is_some_and(|rect| on_it(ctx, rect, true).is_some());
     let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
     if own || ahead {
         let now = ctx.input(|input| input.time);
@@ -1229,6 +1229,13 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // The window takes a click or a key in the frames after it: what it opens shows, a text box takes the caret
     if live.quiet > 0 {
         live.quiet -= 1;
+        return false;
+    }
+    // A tab just clicked: the next control is looked for once its ribbon shows, not on the one before, which may have
+    // a button of the same name
+    if tab_pending(app, live, i) {
+        pointer::pause(ctx);
+        ctx.request_repaint();
         return false;
     }
     // A value just typed stays readable in its field before the next step takes it (Enter, OK)
@@ -1469,6 +1476,20 @@ fn steady(ctx: &Context, live: &mut Live) -> bool {
     still
 }
 
+/// Whether the tab step `i` follows was clicked and its ribbon is not shown yet; a few frames at most
+fn tab_pending(app: &SlideApp, live: &mut Live, i: usize) -> bool {
+    let Some(At::Tab(name)) = i.checked_sub(1).map(|b| &live.steps[b].at) else { return false };
+    let Some((id, _)) = tab_named(name) else { return false };
+    if app.ui.tab == id || live.searching >= TAB_WAIT {
+        return false;
+    }
+    live.searching += 1;
+    true
+}
+
+/// Frames a tab's ribbon is waited for
+const TAB_WAIT: u32 = 30;
+
 /// Whether step `i`'s click rests on its place, lit, before it clicks
 fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
     // The pick: a menu's or gallery's item, a dialog's button, the last click: the pointer rests on it, lit, before it
@@ -1532,6 +1553,12 @@ fn hold_before_esc(ctx: &Context, live: &mut Live, i: usize) {
 
 /// Esc while a menu still shows, a few presses at most, each held a moment so it shows; done once none shows
 fn shut(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) {
+    // The Esc pressed last is looked at only once the window took it, and a frame later: one too many would go to the
+    // slide and let go of the shape
+    if !host.injected_idle() || live.quiet > 0 {
+        ctx.request_repaint();
+        return;
+    }
     let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
     if !open || live.shut >= 4 {
         live.shut = 0;
@@ -1541,7 +1568,7 @@ fn shut(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) {
     host.inject_key(ViewportId::ROOT, Key::Escape, Mods::default(), false);
     live.shut += 1;
     live.hold = true;
-    live.quiet = QUIET;
+    live.quiet = QUIET * 2;
     live.shown_until = ctx.input(|input| input.time) + REPEAT;
 }
 

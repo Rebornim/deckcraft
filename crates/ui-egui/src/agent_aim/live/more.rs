@@ -1681,8 +1681,10 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             ];
             let shown = rows.iter().find(|(id, _)| *id == text("type").unwrap_or("column"))?.1;
             out.extend([click("Chart"), item(shown)]);
-            into_box(&mut out, p, false)?;
+            // Its data and title first, while the new chart is where the window put it and its own tab shows; then it
+            // is sized and moved into place
             made_chart(&mut out, p)?;
+            into_box(&mut out, p, false)?;
         }
         "insert.icon" if only(p, &["name", "rect"]) => {
             let icon = deckcraft_engine::icons::find(text("name")?)?;
