@@ -908,6 +908,16 @@ fn swatch(out: &mut Vec<Step>, color: &str) {
     }
 }
 
+/// A text outline's thickness after its colour, from the menu's Weight list
+fn outline_weight(out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let width = p.get("width").and_then(Value::as_f64).unwrap_or(0.75);
+    if hex(p).is_some() && width != 0.75 {
+        [0.25, 0.5, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].contains(&width).then_some(())?;
+        out.extend([click("Text Outline"), item("Weight"), item(format!("{width} pt"))]);
+    }
+    Some(())
+}
+
 fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let text = |key: &str| p.get(key).and_then(Value::as_str);
     let mut out = selecting(app, command, p);
@@ -940,12 +950,7 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "format.textOutline" if only(p, &["color", "width"]) => {
             out.extend(tab(app, "Shape Format"));
             colour_menu(&mut out, p, "Text Outline", "No Outline")?;
-            // Its thickness after its colour, from the menu's Weight list
-            let width = p.get("width").and_then(Value::as_f64).unwrap_or(0.75);
-            if hex(p).is_some() && width != 0.75 {
-                [0.25, 0.5, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].contains(&width).then_some(())?;
-                out.extend([click("Text Outline"), item("Weight"), item(format!("{width} pt"))]);
-            }
+            outline_weight(&mut out, p)?;
         }
         "format.font" if only(p, &["family"]) => {
             out.extend(home);
@@ -1569,6 +1574,68 @@ fn into_box(out: &mut Vec<Step>, p: &Value, text_box: bool) -> Option<()> {
     Some(())
 }
 
+/// Its title and data set on the chart just made, as a person does
+fn made_chart(out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let kind =
+        deckcraft_model::chart::ChartType::MAIN.iter().find(|kind| format!("{kind:?}").eq_ignore_ascii_case(text("type").unwrap_or("column")))?;
+    let made = deckcraft_model::chart::Chart::sample(*kind);
+    if let Some(title) = p.get("title").and_then(Value::as_str).filter(|title| Some(*title) != made.title.as_deref()) {
+        out.extend([click("Chart Elements"), item("Chart Title…")]);
+        typed_field(out, At::Field("Title:".to_owned(), Find::Lowest), title, false);
+        out.push(lowest("OK"));
+    }
+    if p.get("categories").is_some() || p.get("series").is_some() {
+        let mut data = p.clone();
+        if data.get("categories").is_none() {
+            data["categories"] = json!(made.categories);
+        }
+        if data.get("series").is_none() {
+            data["series"] = made.series.iter().map(|one| json!({"name": one.name, "values": one.values})).collect();
+        }
+        // A sheet smaller than the one it opens with is not made through it: the chart is made, and the window's
+        // result is checked
+        let _ = sheet(out, &made, &data);
+    }
+    Some(())
+}
+
+/// The Zoom picker: its kind, then a tick by each slide or section, then Insert
+fn zoom(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let state = app.session.active()?;
+    let (kind, key, shown) = match text("kind").unwrap_or("slide") {
+        "slide" => (0u8, "slides", "Slide Zoom"),
+        "section" => (1, "sections", "Section Zoom"),
+        "summary" => (2, "slides", "Summary Zoom"),
+        _ => return None,
+    };
+    let mut want: Vec<usize> = p.get(key)?.as_array()?.iter().map(|at| at.as_u64().map(|at| at as usize)).collect::<Option<_>>()?;
+    want.sort_unstable();
+    want.dedup();
+    let labels: Vec<String> = if kind == 1 {
+        state.doc.sections.iter().map(|section| section.name.clone()).collect()
+    } else {
+        state.doc.slides.iter().enumerate().map(|(i, slide)| format!("{}. {}", i + 1, slide.title().lines().next().unwrap_or("").trim())).collect()
+    };
+    // The picker keeps what was ticked while it stays the same kind
+    let ticked: &[usize] = if app.insert_zoom.kind == kind { &app.insert_zoom.picked } else { &[] };
+    out.push(click("Zoom"));
+    if app.insert_zoom.kind != kind {
+        out.push(click(shown));
+    }
+    for (i, label) in labels.iter().enumerate() {
+        if want.contains(&i) != ticked.contains(&i) {
+            out.push(Step::click(At::Check(label.clone())));
+        }
+    }
+    if want.iter().any(|at| *at >= labels.len()) || want.is_empty() {
+        return None;
+    }
+    out.push(lowest("Insert"));
+    Some(())
+}
+
 fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let text = |key: &str| p.get(key).and_then(Value::as_str);
     let mut out: Vec<Step> = tab(app, "Insert").into_iter().collect();
@@ -1602,28 +1669,7 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let shown = rows.iter().find(|(id, _)| *id == text("type").unwrap_or("column"))?.1;
             out.extend([click("Chart"), item(shown)]);
             into_box(&mut out, p, false)?;
-            // Its title and data set on the chart it made, as a person does
-            let kind = deckcraft_model::chart::ChartType::MAIN
-                .iter()
-                .find(|kind| format!("{kind:?}").eq_ignore_ascii_case(text("type").unwrap_or("column")))?;
-            let made = deckcraft_model::chart::Chart::sample(*kind);
-            if let Some(title) = p.get("title").and_then(Value::as_str).filter(|title| Some(*title) != made.title.as_deref()) {
-                out.extend([click("Chart Elements"), item("Chart Title…")]);
-                typed_field(&mut out, At::Field("Title:".to_owned(), Find::Lowest), title, false);
-                out.push(lowest("OK"));
-            }
-            if p.get("categories").is_some() || p.get("series").is_some() {
-                let mut data = p.clone();
-                if data.get("categories").is_none() {
-                    data["categories"] = json!(made.categories);
-                }
-                if data.get("series").is_none() {
-                    data["series"] = made.series.iter().map(|one| json!({"name": one.name, "values": one.values})).collect();
-                }
-                // A sheet smaller than the one it opens with is not made through it: the chart is made, and the window's
-                // result is checked
-                let _ = sheet(&mut out, &made, &data);
-            }
+            made_chart(&mut out, p)?;
         }
         "insert.icon" if only(p, &["name", "rect"]) => {
             let icon = deckcraft_engine::icons::find(text("name")?)?;
@@ -1688,45 +1734,7 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(lowest("OK"));
         }
         "insert.slideNumber" => out.push(click("Slide Number")),
-        // The Zoom picker: its kind, then a tick by each slide or section, then Insert
-        "insert.zoom" if only(p, &["kind", "slides", "sections"]) => {
-            let state = app.session.active()?;
-            let (kind, key, shown) = match text("kind").unwrap_or("slide") {
-                "slide" => (0u8, "slides", "Slide Zoom"),
-                "section" => (1, "sections", "Section Zoom"),
-                "summary" => (2, "slides", "Summary Zoom"),
-                _ => return None,
-            };
-            let mut want: Vec<usize> = p.get(key)?.as_array()?.iter().map(|at| at.as_u64().map(|at| at as usize)).collect::<Option<_>>()?;
-            want.sort_unstable();
-            want.dedup();
-            let labels: Vec<String> = if kind == 1 {
-                state.doc.sections.iter().map(|section| section.name.clone()).collect()
-            } else {
-                state
-                    .doc
-                    .slides
-                    .iter()
-                    .enumerate()
-                    .map(|(i, slide)| format!("{}. {}", i + 1, slide.title().lines().next().unwrap_or("").trim()))
-                    .collect()
-            };
-            // The picker keeps what was ticked while it stays the same kind
-            let ticked: &[usize] = if app.insert_zoom.kind == kind { &app.insert_zoom.picked } else { &[] };
-            out.push(click("Zoom"));
-            if app.insert_zoom.kind != kind {
-                out.push(click(shown));
-            }
-            for (i, label) in labels.iter().enumerate() {
-                if want.contains(&i) != ticked.contains(&i) {
-                    out.push(Step::click(At::Check(label.clone())));
-                }
-            }
-            if want.iter().any(|at| *at >= labels.len()) || want.is_empty() {
-                return None;
-            }
-            out.push(lowest("Insert"));
-        }
+        "insert.zoom" if only(p, &["kind", "slides", "sections"]) => zoom(app, &mut out, p)?,
         "insert.actionButton" if only(p, &["kind", "rect"]) => {
             p.get("rect")?;
             // The shape the kind draws, by the name its tile shows; a kind that links to the next slide sets that link
@@ -1951,13 +1959,9 @@ fn in_cells(out: &mut Vec<Step>, id: ShapeId, p: &Value) -> Option<()> {
     Some(())
 }
 
-fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
-    let state = app.session.active()?;
+/// A chart's type, its elements (title, legend, data labels, gridlines) and its data, each through the Chart Design tab
+fn charts(app: &SlideApp, command: &str, p: &Value, mut out: Vec<Step>) -> Option<Plan> {
     let text = |key: &str| p.get(key).and_then(Value::as_str);
-    let mut out = selecting(app, command, p);
-    if command.starts_with("transition.") {
-        return transitions(app, command, p);
-    }
     match command {
         "chart.type" if only(p, &["type"]) => {
             use deckcraft_model::chart::ChartType;
@@ -1998,10 +2002,10 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                 }
             }
             for (name, row, now) in [("dataLabels", "Data Labels", chart.data_labels), ("gridlines", "Gridlines", chart.gridlines)] {
-                if let Some(want) = p.get(name) {
-                    if want.as_bool()? != now {
-                        out.extend([click("Chart Elements"), item(row)]);
-                    }
+                if let Some(want) = p.get(name)
+                    && want.as_bool()? != now
+                {
+                    out.extend([click("Chart Elements"), item(row)]);
                 }
             }
             if out.len() == start {
@@ -2013,6 +2017,20 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.extend(tab(app, "Chart Design"));
             sheet(&mut out, chart, p)?;
         }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out = selecting(app, command, p);
+    if command.starts_with("transition.") {
+        return transitions(app, command, p);
+    }
+    match command {
+        "chart.type" | "chart.options" | "chart.data" => return charts(app, command, p, out),
         "animation.add" if only(p, &["effect", "class"]) => {
             use deckcraft_model::anim::{ANIMATIONS, AnimClass};
             let class = match text("class") {
