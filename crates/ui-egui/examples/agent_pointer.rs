@@ -763,7 +763,18 @@ fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usiz
         let app = &mut h.state_mut().0;
         let _ = app.session.execute("slide.notes", &json!({"text": "The person's note"}));
     }
-    if once(17, replies == 22 && trace.contains("pressed=true")) {
+    // Esc well into the drag, the shape half drawn out
+    thread_local! {
+        static PRESSED_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+    let pressing = replies == 22 && trace.contains("pressed=true");
+    let pressed_at = PRESSED_AT.with(|at| {
+        if pressing && at.get().is_none() {
+            at.set(Some(since));
+        }
+        at.get()
+    });
+    if once(17, pressing && pressed_at.is_some_and(|at| since >= at + 12)) {
         println!("PERSON Esc mid-drag");
         h.key_press(egui::Key::Escape);
     }
