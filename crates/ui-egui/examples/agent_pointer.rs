@@ -469,7 +469,7 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("shape.action", json!({"action": "next", "ids": ["$a"]})),
         ("insert.actionButton", json!({"kind": "forward", "rect": [820.0, 430.0, 60.0, 40.0]})),
         ("insert.slideNumber", json!({})),
-        ("insert.dateTime", json!({"format": "datetime1"})),
+        ("insert.dateTime", json!({"format": "datetime1", "language": "en-US"})),
         ("selection.hideAll", json!({})),
         ("selection.showAll", json!({})),
         ("selection.select", json!({"id": "$tri"})),

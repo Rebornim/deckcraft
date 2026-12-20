@@ -178,7 +178,8 @@ enum At {
     Sel(more::Spot),
     /// A cell of the chart's data sheet: its row and column
     Sheet(usize, usize),
-    /// A place on the shape the command makes, once it is the one selected: never another shape where it lands
+    /// A place on the shape the command makes, once it is the one selected: the selected shape whose id is above the
+    /// one given (the deck's highest id before), never another shape where it lands
     Made(ShapeId, more::Spot),
     /// The nth control of this name in the pane that shows, top to bottom
     InPane(String, usize),
@@ -494,6 +495,8 @@ fn pin_made(live: &mut Live) {
     if expected.before.doc.slides.iter().any(|slide| slide.shapes.iter().any(|shape| shape.id == made)) {
         return;
     }
+    // The window gives the shape an id of its own, above every id the deck had before: the trial run's id is not it
+    let made = ShapeId(expected.before.doc.next_id);
     for step in &mut live.steps {
         if let At::Sel(spot) = step.at {
             step.at = At::Made(made, spot);

@@ -261,10 +261,12 @@ fn file(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let steps = if app.session.active().is_none() {
         let shown = tile == "Blank Presentation" || deckcraft_model::theme::builtin_themes().iter().take(5).any(|theme| theme.name == tile);
         let mut out = Vec::new();
-        if !shown {
-            out.push(click("More themes"));
+        // A tile on the screen itself is found by its name anywhere; one under More themes in what that opens
+        if shown {
+            out.push(click(tile));
+        } else {
+            out.extend([click("More themes"), item(tile)]);
         }
-        out.push(item(tile));
         out
     } else {
         vec![Step::click(At::Tab("File")), Step::click(At::Nth("New".to_owned(), 0)), item(tile)]
@@ -913,7 +915,11 @@ fn outline_weight(out: &mut Vec<Step>, p: &Value) -> Option<()> {
     let width = p.get("width").and_then(Value::as_f64).unwrap_or(0.75);
     if hex(p).is_some() && width != 0.75 {
         [0.25, 0.5, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].contains(&width).then_some(())?;
-        out.extend([click("Text Outline"), item("Weight"), item(format!("{width} pt"))]);
+        // A colour typed in its box (ended with Enter) leaves the menu open: Weight is picked in it
+        if !matches!(out.last().map(|step| &step.act), Some(Do::Key(Key::Enter, ..))) {
+            out.push(click("Text Outline"));
+        }
+        out.extend([item("Weight"), item(format!("{width} pt"))]);
     }
     Some(())
 }
@@ -1718,9 +1724,9 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(lowest("OK"));
         }
         // The dialog always names its language (English unless changed) and updating: other values have no way through it
-        // The dialog opens on English (United States) and the first format; a call with no language is checked against
-        // what the dialog's English gives
-        "insert.dateTime" if text("language").is_none_or(|language| language == "en-US") && only(p, &["format", "language", "update"]) => {
+        // The dialog opens on English (United States) and the first format, and always names its language: a call that
+        // names none has no way through it
+        "insert.dateTime" if text("language") == Some("en-US") && only(p, &["format", "language", "update"]) => {
             out.push(click("Date & Time"));
             let format = text("format").unwrap_or("datetime1");
             if format != "datetime1" {
@@ -1920,7 +1926,9 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         return None;
     }
     out.extend(tab(app, "Table Design"));
-    // The pen first, then the border it draws
+    // The pen first, then the border it draws. A colour typed in its box leaves the Borders menu open: its next row is
+    // picked in it, not opened again (a click on Borders would close it)
+    let mut open = false;
     if p.get("color").is_some() {
         out.extend([click("Borders"), item("Pen Color")]);
         let color = hex(p)?;
@@ -1928,16 +1936,25 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
             craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
         match standard {
             Some((_, name)) => out.push(item(*name)),
-            None => hex_field(out, &color),
+            None => {
+                hex_field(out, &color);
+                open = true;
+            }
         }
     }
     if let Some(width) = p.get("width").and_then(Value::as_f64) {
         if ![0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
             return None;
         }
-        out.extend([click("Borders"), item("Pen Weight"), item(format!("{width} pt"))]);
+        if !std::mem::take(&mut open) {
+            out.push(click("Borders"));
+        }
+        out.extend([item("Pen Weight"), item(format!("{width} pt"))]);
     }
-    out.extend([click("Borders"), item(shown)]);
+    if !open {
+        out.push(click("Borders"));
+    }
+    out.push(item(shown));
     Some(())
 }
 
@@ -2582,7 +2599,10 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
         }
         At::Sel(spot) => spot_on(app, *state.selection.shapes.first()?, *spot),
         // Only once the window selected what it made: the shape under where it lands is another one
-        At::Made(id, spot) => state.selection.shapes.contains(id).then(|| spot_on(app, *id, *spot)).flatten(),
+        At::Made(floor, spot) => match state.selection.shapes[..] {
+            [id] if id.0 > floor.0 => spot_on(app, id, *spot),
+            _ => None,
+        },
         At::InPane(name, nth) => in_pane(ctx, name, *nth),
         At::Nth(name, nth) => nth_named(ctx, name, *nth, None),
         At::DialogField => dialog_field(ctx),
