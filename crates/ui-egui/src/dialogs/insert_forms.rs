@@ -98,7 +98,7 @@ pub(crate) mod chart_title {
 /// The outline insertion form.
 pub(crate) mod outline {
     use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamResult, SlideApp, Value, form, json};
-    use craft::ui::contract::{Bind, Props as _, Sizing};
+    use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
     use craft::ui::text::TextField;
 
     /// Opens an outline editor that preserves indentation.

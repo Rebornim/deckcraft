@@ -481,7 +481,7 @@ pub(crate) fn show_selection_ime(app: &mut crate::SlideApp, ui: &Ui, space: &Can
 /// A drag that starts in the table cell being edited and leaves it selects whole cells, as a drag on the table does:
 /// the range follows the pointer, shaded as it grows, until the button is let go
 pub(crate) fn drag_cells(app: &mut crate::SlideApp, ui: &Ui, space: &CanvasSpace) {
-    let key = egui::Id::new("slide-cell-drag");
+    let key = egui::Id::unique("slide-cell-drag");
     let (down, origin, at) = ui.input(|input| (input.pointer.primary_down(), input.pointer.press_origin(), input.pointer.interact_pos()));
     // A dialog or menu over the slide takes its own drags
     let covered =
