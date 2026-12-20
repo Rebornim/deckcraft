@@ -1590,6 +1590,11 @@ fn made_chart(out: &mut Vec<Step>, p: &Value) -> Option<()> {
     let kind =
         deckcraft_model::chart::ChartType::MAIN.iter().find(|kind| format!("{kind:?}").eq_ignore_ascii_case(text("type").unwrap_or("column")))?;
     let made = deckcraft_model::chart::Chart::sample(*kind);
+    // The made chart's own tab shows once it is selected: its title and data are set there
+    let title = p.get("title").and_then(Value::as_str).filter(|title| Some(*title) != made.title.as_deref());
+    if title.is_some() || p.get("categories").is_some() || p.get("series").is_some() {
+        out.push(Step::click(At::Tab("Chart Design")));
+    }
     if let Some(title) = p.get("title").and_then(Value::as_str).filter(|title| Some(*title) != made.title.as_deref()) {
         out.extend([click("Chart Elements"), item("Chart Title…")]);
         typed_field(out, At::Field("Title:".to_owned(), Find::Lowest), title, false);

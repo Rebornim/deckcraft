@@ -430,12 +430,15 @@ fn fade_ring(app: &SlideApp, ctx: &Context, live: &mut Live) {
     }
     let Some(step) = live.steps.get(i) else { return };
     let before = i.checked_sub(1).and_then(|b| live.steps[b].rect);
-    if place(app, ctx, &step.at, before, &live.params).is_some_and(|rect| rect.center().distance(at) < 4.0) {
+    if place(app, ctx, &step.at, before, &live.params).is_some_and(|rect| rect.expand(12.0).contains(at)) {
         return;
     }
     live.ringing = None;
     pointer::unring(ctx);
-    if let Some(aside) = app.canvas_rect().map(|canvas| canvas.left_top() + Vec2::splat(6.0)) {
+    // The last click's control is gone: the window's pointer leaves what came under it. Mid-way it stays, as the next
+    // step moves it
+    let done = live.steps.iter().all(|step| step.done);
+    if done && let Some(aside) = app.canvas_rect().map(|canvas| canvas.left_top() + Vec2::splat(6.0)) {
         WindowHost::of(ctx).inject_move(ViewportId::ROOT, aside, Mods::default(), 0.0);
     }
 }
@@ -1280,7 +1283,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         return false;
     }
     let given = match act {
-        Do::Click(mods) => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
+        Do::Click(mods) => rect.and_then(|rect| on_it(ctx, rect)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
             if live.rung != Some(i) {
                 pointer::clicked(ctx, at);
@@ -1439,6 +1442,15 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
     let ahead = (at - from).dot(line) / length;
     let off = ((at - from) - line * (ahead / length)).length();
     ahead > 0.0 && ahead <= length && off < 2.0
+}
+
+/// Where the pointer clicks `rect`: its centre once the pointer landed there, or where the pointer stands on it when the
+/// control moved a little under it (a dialog that grew by a row)
+fn on_it(ctx: &Context, rect: Rect) -> Option<Pos2> {
+    if landed(ctx, rect.center()) {
+        return Some(rect.center());
+    }
+    now_at(ctx).0.filter(|now| rect.shrink(2.0).contains(*now))
 }
 
 /// Whether step `i`'s click rests on its place, lit, before it clicks
@@ -1838,10 +1850,7 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
         },
         // A control that settled a hair off where the pointer went (a dialog still laying out) is clicked where the pointer
         // stands on it
-        Do::Click(mods) => match live.steps[i].rect.and_then(|rect| {
-            let now = now_at(ctx).0?;
-            (landed(ctx, rect.center()) || rect.shrink(2.0).contains(now)).then_some(now)
-        }) {
+        Do::Click(mods) => match live.steps[i].rect.and_then(|rect| on_it(ctx, rect)) {
             Some(at) => {
                 host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
                 pointer::clicked(ctx, at);
