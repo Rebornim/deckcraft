@@ -647,6 +647,32 @@ fn shared_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("slide.inspect", json!({})),
         // 11: locked: the person's clicks between commands and during this one are refused
         ("shape.fill", json!({"ids": ["$b"], "color": "#7a3bd0"})),
+        // 12: the lock is off again; the agent's own shape, selected by it
+        ("shape.insert=c", json!({"preset": "rect", "rect": [100.0, 300.0, 120.0, 80.0]})),
+        // 13: the person picked the slide's thumbnail: the agent's Delete takes its own shape, never the person's slide
+        ("edit.delete", json!({})),
+        // 14: a select that ends with nothing selected is an error
+        ("edit.select", json!({"ids": []})),
+        // 15, 16: the agent's text box, its cursor at the end of the text
+        ("insert.textBox=d", json!({"rect": [300.0, 300.0, 240.0, 50.0], "text": "Agent box"})),
+        ("text.edit", json!({"id": "$d", "end": true})),
+        // 17: the person moved the text cursor into another shape: the agent's typing goes nowhere, with an error
+        ("text.insert", json!({"text": " agent"})),
+        // 18, 19: the person changed the deck after the agent's insert: the agent's undo would take back theirs
+        ("shape.insert=e", json!({"preset": "ellipse", "rect": [600.0, 300.0, 80.0, 80.0]})),
+        ("edit.undo", json!({})),
+        // 20, 21: the agent takes back its own change: no notice of the person's undo
+        ("shape.fill", json!({"ids": ["$e"], "color": "#2f9e44"})),
+        ("edit.undo", json!({})),
+        // 22-24: a shape undone; the next one gets a new id
+        ("shape.insert=f", json!({"preset": "rect", "rect": [700.0, 100.0, 60.0, 60.0]})),
+        ("edit.undo", json!({})),
+        ("shape.insert=g", json!({"preset": "rect", "rect": [700.0, 200.0, 60.0, 60.0]})),
+        // 25, 26: Esc while the agent drags a triangle out: nothing of it stays
+        ("shape.insert=h", json!({"preset": "triangle", "rect": [780.0, 300.0, 150.0, 100.0]})),
+        ("agent.resume", json!({})),
+        // 27: the deck as it ends
+        ("slide.inspect", json!({})),
     ]
 }
 
@@ -706,6 +732,52 @@ fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usiz
         click(h, clear, true);
         click(h, clear, false);
     }
+    if once(13, replies == 12 && since == 1) {
+        println!("PERSON unlocks their input");
+        h.state_mut().0.ui.agent_lock = false;
+    }
+    if once(14, replies == 13 && since == 2) {
+        println!("PERSON selects the slide's thumbnail");
+        let app = &mut h.state_mut().0;
+        if let Some(state) = app.session.active_mut() {
+            let slide = state.doc.slides.get(state.selection.slide).map(|slide| slide.id);
+            state.selection.shapes.clear();
+            state.selection.text = None;
+            state.selection.slides = slide.into_iter().collect();
+        }
+    }
+    if once(15, replies == 16 && since == 2) {
+        println!("PERSON clicks into their own text box's text");
+        let app = &mut h.state_mut().0;
+        let _ = app.session.execute("insert.textBox", &json!({"rect": [100.0, 420.0, 300.0, 50.0], "text": "Person title"}));
+        if let Some(state) = app.session.active_mut()
+            && let Some(&theirs) = state.selection.shapes.first()
+        {
+            let text = deckcraft_engine::TextSel { shape: theirs, ..Default::default() };
+            state.selection =
+                deckcraft_engine::Selection { slide: state.selection.slide, shapes: vec![theirs], text: Some(text), ..Default::default() };
+        }
+    }
+    if once(16, replies == 18 && since == 2) {
+        println!("PERSON changes the deck");
+        let app = &mut h.state_mut().0;
+        let _ = app.session.execute("slide.notes", &json!({"text": "The person's note"}));
+    }
+    if once(17, replies == 25 && trace.contains("pressed=true")) {
+        println!("PERSON Esc mid-drag");
+        h.key_press(egui::Key::Escape);
+    }
+}
+
+/// What the shared-window scene's later checks need from the deck: its slides, the shapes on the current slide, and
+/// whether any shape's text has the agent's typing
+fn deck_facts(app: &SlideApp) -> (usize, usize, bool) {
+    let Some(state) = app.session.active() else { return (0, 0, false) };
+    let shapes = state.doc.slides.get(state.selection.slide).map_or(0, |slide| slide.shapes.len());
+    let typed = state.doc.slides.iter().flat_map(|slide| slide.shapes.iter()).any(|shape| {
+        shape.text.as_ref().is_some_and(|text| text.paragraphs.iter().flat_map(|para| para.runs.iter()).any(|run| run.text.contains("agent")))
+    });
+    (state.doc.slides.len(), shapes, typed)
 }
 
 fn main() {
@@ -886,6 +958,8 @@ fn main() {
     let mut timeouts = 0;
     // The shared-window scene's count: replies so far, frames since the last, what the person did, the agent's notices
     let (replies, since, mut did, mut notices) = (std::cell::Cell::new(0), std::cell::Cell::new(0), Vec::new(), 0);
+    // The shared-window scene's answers in order: the result, the error, and the deck's facts as each came
+    let mut answers: Vec<(Option<serde_json::Value>, Option<String>, (usize, usize, bool))> = Vec::new();
     let save = |frame: usize| {
         if frame.is_multiple_of(every) {
             let picture = image::DynamicImage::ImageRgba8(cell.borrow_mut().render().unwrap());
@@ -914,7 +988,11 @@ fn main() {
                     println!("NOTICE f{frame:04} {command}: {notice}");
                     notices += 1;
                 }
-                println!("REPLY f{frame:04} {command}: {}", reply.map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
+                println!("REPLY f{frame:04} {command}: {}", reply.as_ref().map_or_else(|e| format!("ERROR {e}"), |_| "ok".into()));
+                if shared {
+                    let facts = deck_facts(&cell.borrow().state().0);
+                    answers.push((reply.as_ref().ok().cloned(), reply.as_ref().err().cloned(), facts));
+                }
                 replies.set(replies.get() + 1);
                 since.set(0);
                 let (at, _) = pointer::now_at(&cell.borrow().ctx);
@@ -977,8 +1055,33 @@ fn main() {
             ("STOPPED by Esc, then refused", count("STOPPED") >= 2),
             ("RESUMED", count("RESUMED") == 1),
             ("NOTICE of the person's undo", notices == 1),
-            ("lock on", h.state().0.ui.agent_lock),
+            ("lock off again", !h.state().0.ui.agent_lock),
         ];
+        let answer = |i: usize| answers.get(i);
+        let error = |i: usize| answer(i).is_some_and(|(_, error, _)| error.is_some());
+        let facts = |i: usize| answer(i).map(|(_, _, facts)| *facts);
+        let id = |i: usize| answer(i).and_then(|(result, ..)| result.as_ref()).and_then(|result| result["id"].as_u64());
+        let later = [
+            // 1: the person's slide stays; the agent's own shape went; nothing selected is an error
+            (
+                "agent's id-less Delete took its own shape, not the person's slide",
+                !error(13) && facts(13).map(|f| f.0) == facts(12).map(|f| f.0) && facts(13).map(|f| f.1) == facts(12).map(|f| f.1.saturating_sub(1)),
+            ),
+            ("select of nothing is an error", error(14)),
+            // 2: the agent's typing never lands in the person's text
+            ("typing after the person moved the cursor is an error and lands nowhere", error(17) && facts(17).is_some_and(|f| !f.2)),
+            // 3: the agent's undo never takes back the person's change
+            ("agent's undo refused over the person's change", error(19) && facts(19).map(|f| f.1) == facts(18).map(|f| f.1)),
+            // 9: the agent's own undo is no notice of the person's
+            ("agent's own undo works and is no notice", !error(21) && notices == 1),
+            // 5: an undone shape's id is not given again
+            ("a new shape's id is never an undone one's", id(22).is_some() && id(24).is_some() && id(22) != id(24)),
+            // 6: Esc mid-drag leaves nothing of the shape
+            ("Esc mid-drag leaves no half-made shape", error(25) && facts(27).map(|f| f.1) == facts(24).map(|f| f.1)),
+        ];
+        for (check, ok) in later {
+            println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
+        }
         for (check, ok) in checks {
             println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
         }
