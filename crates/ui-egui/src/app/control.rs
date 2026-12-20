@@ -49,7 +49,15 @@ impl SlideApp {
             let Some(request) = crate::agent_aim::claim(self, request) else { continue };
             #[cfg(not(target_arch = "wasm32"))]
             let before = crate::agent_aim::document(self);
-            let reply = file_access::confine(roots.as_ref(), || control::handle(self, ctx, &request));
+            // The agent's own selection is put in, and a command that would touch what is not the agent's is refused
+            #[cfg(not(target_arch = "wasm32"))]
+            let entered = crate::agent_aim::enter(self, &request);
+            #[cfg(target_arch = "wasm32")]
+            let entered: Result<(), String> = Ok(());
+            let reply = match entered {
+                Ok(()) => file_access::confine(roots.as_ref(), || control::handle(self, ctx, &request)),
+                Err(why) => craft::automation::control::Reply::from_result(Err(why)),
+            };
             #[cfg(not(target_arch = "wasm32"))]
             let reply = crate::agent_aim::handled(self, &request, before, reply);
             // The keys and clicks it queued fire their commands in later passes: they stay held to the folders.

@@ -56,7 +56,7 @@ enum Kind {
 mod more;
 mod shared;
 
-pub(crate) use shared::{Shared, answer_stopped, document, gate, handled, refuse, resume};
+pub(crate) use shared::{Shared, answer_stopped, document, enter, gate, handled, refuse, resume};
 
 /// The commands done through the window, and how; every other command runs as it is. Sorted by command.
 const ROUTES: &[(&str, Kind)] = &[
@@ -368,7 +368,13 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     let acting = pointer::acting(ctx);
     let fresh = acting.as_ref().is_some_and(|(id, ..)| app.agent_live.as_ref().is_none_or(|live| live.id != *id));
     if fresh && let Some((id, command, params)) = acting {
+        // A command refused for the agent (its undo over the person's change, its Delete of nothing of its own) has no
+        // show: it is answered with why
+        let refused = shared::refusal(app, &command, &params);
         let mut live = start(app, ctx, id, command, params);
+        if let Some(why) = refused {
+            live.noroute = Some(why);
+        }
         keys_on_shape(app, &mut live);
         // Before each show: a command whose clicks would break what the person is doing runs at once, quietly
         if live.noroute.is_none()
@@ -1399,7 +1405,7 @@ fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: 
 /// document is checked ([`finish`]); any other request comes back to be run as it is.
 pub(crate) fn claim(app: &mut SlideApp, request: ControlRequest) -> Option<ControlRequest> {
     let Some((command, params)) = agent_command(&request) else { return Some(request) };
-    if command.ends_with(".inspect") {
+    if command.ends_with(".inspect") || command == pointer::RESUME {
         return Some(request);
     }
     let ours = app.agent_live.as_ref().is_some_and(|live| live.request.is_none() && live.command == command && live.params == params);
@@ -1473,7 +1479,8 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
     }
     let reply = if came { routed(app, &live) } else { fall_back(app, ctx, &live) };
     let before = live.expected.as_ref().map(|expected| expected.before.doc.clone());
-    let reply = shared::told(app, &live.command, before, reply);
+    let own = app.session.active().map(|state| state.selection.clone());
+    let reply = shared::told(app, &live.command, before, reply, own);
     if let Some(request) = live.request.take() {
         let document = crate::control::document_id(app);
         channel.settle(request, reply, document, settle_ms(ctx.global_style().animation_time));

@@ -245,6 +245,9 @@ pub struct DocState {
     /// The slide whose editor's consecutive notes changes share one undo step.
     pub notes_run: Option<SlideId>,
     notes_before: Option<Arc<Presentation>>,
+    /// The highest id this document has given out, undone or not: an undo puts back an older id counter, and the next
+    /// new object must not get an id an undone one had (something that still names it would find the new one)
+    pub id_floor: u32,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -258,8 +261,10 @@ fn next_uid() -> u64 {
 
 impl DocState {
     pub fn new(doc: Presentation, path: Option<String>, title: String) -> Self {
+        let id_floor = doc.next_id;
         let doc = Arc::new(doc);
         DocState {
+            id_floor,
             saved_doc: doc.clone(),
             doc,
             selection: Selection::default(),
@@ -816,8 +821,11 @@ impl Session {
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>) -> Result<T> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
+        // Ids go on from the highest ever given, not from where an undo put the counter back
+        doc.next_id = doc.next_id.max(st.id_floor);
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
+        st.id_floor = st.id_floor.max(doc.next_id);
         cmd::arrange::refit_groups(&st.doc, &mut doc);
         connect::reroute(&mut doc, &sel);
         st.doc = Arc::new(doc);

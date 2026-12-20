@@ -54,6 +54,15 @@ pub fn all_commands(app: &SlideApp) -> Value {
             .unwrap_or_default();
         v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": true, "ui": true}));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    v.push(json!({
+        "id": craft::automation::pointer::RESUME,
+        "label": "Resume the Agent",
+        "shortcut": "",
+        "params": "{} — only once the person, who stopped the agent with Esc, said in the chat it may go on; also its own request method agent.resume",
+        "enabled": true,
+        "ui": true
+    }));
     Value::Array(v)
 }
 
@@ -108,6 +117,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
     match req.method.as_str() {
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
+            // Resuming the agent after the person stopped it, sent as a command
+            #[cfg(not(target_arch = "wasm32"))]
+            if id == craft::automation::pointer::RESUME {
+                return crate::agent_aim::resume(app, ctx);
+            }
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
             // The show's own steps are its keys, pressed in the show as a person would
             if let Some(key) = show_key(id) {
