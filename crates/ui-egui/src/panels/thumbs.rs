@@ -248,6 +248,10 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
             let _ = MenuItem::command(CommandRef::new(id)).show(ui);
         }
         let _ = Divider::horizontal().show(ui);
+        if MenuItem::new(tl!("Rename Slide…")).show(ui).ran {
+            let name = app.session.active().and_then(|state| state.doc.slides.get(at)).map(|slide| slide.name.clone()).unwrap_or_default();
+            app.open_dialog("renameSlide", json!({"slide": at, "name": name}));
+        }
         let _ = MenuItem::command(CommandRef::with_params("section.add", json!({"at": at}))).show(ui);
         let _ = Menu::submenu_row(ui, words.layout.clone(), |ui, _| {
             for (name, id) in &layouts {

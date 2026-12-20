@@ -271,6 +271,7 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         }
     });
     row.group(RibbonGroup::new("table.distribute", "Cell Size", Icon::DistributeV.id().into()), |ui| {
+        cell_size(app, ui);
         Stack::new().show(ui, |ui, _| {
             Button::command("table.distributeRows").icon(Icon::DistributeV.id()).label(tl!("Distribute Rows")).show(ui);
             Button::command("table.distributeColumns").icon(Icon::DistributeH.id()).label(tl!("Distribute Columns")).show(ui);
@@ -306,4 +307,52 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         });
     });
     arrange_group(app, row);
+}
+
+/// The row's height and the column's width at the cell the caret is in (or the first selected cell), typed as lengths
+fn cell_size(app: &mut SlideApp, ui: &mut egui::Ui) {
+    use craft::ui::form::Field;
+    use craft::ui::runtime::env::{LengthUnits, UnitKind};
+    use craft::ui::text::{NumberField, StepArrows};
+    let at = app.session.active().and_then(|state| {
+        let (id, cell) = match (&state.selection.text, state.selection.cells) {
+            (Some(text), _) if text.cell.is_some() => (text.shape, text.cell?),
+            (_, Some((id, from, _))) => (id, from),
+            _ => return None,
+        };
+        match &state.shape(id)?.kind {
+            ShapeKind::Table(table) => Some((id, cell, table.rows.get(cell.0)?.height, *table.cols.get(cell.1)?)),
+            _ => None,
+        }
+    });
+    let shown = match app.session.prefs.units {
+        deckcraft_geom::Unit::Inches => UnitKind::Inches,
+        deckcraft_geom::Unit::Centimeters => UnitKind::Centimetres,
+        deckcraft_geom::Unit::Points => UnitKind::Points,
+        deckcraft_geom::Unit::Pixels => UnitKind::Pixels,
+    };
+    let lengths = LengthUnits::new(UnitKind::Points, shown, 72.0);
+    Stack::new().show(ui, |ui, _| {
+        for (label, key, initial) in [("Height", "height", at.map(|at| at.2)), ("Width", "width", at.map(|at| at.3))] {
+            let label = tl!(label);
+            let mut field = Field::new(label).id_salt(key).show(ui, |ui, _| {
+                NumberField::length(label, Bind::given(initial), lengths)
+                    .step_arrows(StepArrows::Trailing)
+                    .enabled(at.is_some())
+                    .show(ui)
+                    .events
+                    .committed()
+                    .copied()
+                    .flatten()
+            });
+            if let (Some(value), Some((id, (row, col), ..))) = (field.settle(|_, value| value.take()).flatten(), at) {
+                let params = if key == "height" {
+                    json!({"id": id.0, "row": row, "height": value.max(0.0)})
+                } else {
+                    json!({"id": id.0, "col": col, "width": value.max(0.0)})
+                };
+                let _ = app.run(if key == "height" { "table.rowHeight" } else { "table.columnWidth" }, params);
+            }
+        }
+    });
 }

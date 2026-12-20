@@ -201,6 +201,19 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 if let Some(pick) = color_menu(app, ui, cx, "ribbon.shapeFormat.textOutline", Some("No Outline")) {
                     apply_text_color(app, "format.textOutline", pick);
                 }
+                // The outline's thickness, in the colour it has (black where the text has none)
+                let outline = text_outline_now(app);
+                Divider::horizontal().show(ui);
+                Menu::submenu_row(ui, tl!("Weight"), |ui, cx| {
+                    for width in [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0] {
+                        let on = outline.as_ref().is_some_and(|(_, now)| (*now - width).abs() < 1e-6);
+                        if MenuItem::new(format!("{width} pt")).radio_mark(on).show(ui).ran {
+                            let color = outline.as_ref().map_or_else(|| json!("#000000"), |(color, _)| cref_param(color));
+                            let _ = app.run("format.textOutline", json!({"color": color, "width": width}));
+                            cx.request_close();
+                        }
+                    }
+                });
             });
             let response = Button::new(tl!("Text Effects"))
                 .icon(Icon::TextEffects.id())
@@ -240,6 +253,18 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+}
+
+/// The text outline of the selected shape's first run: its colour and width
+fn text_outline_now(app: &SlideApp) -> Option<(deckcraft_model::ColorRef, f64)> {
+    let state = app.session.active()?;
+    let shape = state.selected_shapes().first().copied()?;
+    let run = shape.text.as_ref()?.paragraphs.iter().flat_map(|para| para.runs.iter()).next()?;
+    let line = run.props.outline.as_ref()?;
+    match &line.fill {
+        Some(deckcraft_model::Fill::Solid { color }) => Some((color.clone(), line.width.unwrap_or(0.75))),
+        _ => None,
+    }
 }
 
 fn apply_text_color(app: &mut SlideApp, command: &str, pick: Option<deckcraft_model::ColorRef>) {

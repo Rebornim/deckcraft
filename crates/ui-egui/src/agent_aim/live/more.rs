@@ -84,9 +84,6 @@ impl Plan {
     }
 }
 
-/// Commands the window has no control for: they run as they are, with the pointer looking at what changed
-const NO_UI: [&str; 3] = ["chart.options", "slide.rename", "chart.data"];
-
 /// Whether a command that [`super::ROUTES`] has a kind for is done here for these values
 pub(super) fn first(command: &str, params: &Value) -> bool {
     let has = |key: &str| params.get(key).is_some();
@@ -106,9 +103,7 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
 /// Plans the command's way, and the result it must come to
 pub(super) fn start(app: &mut SlideApp, ctx: &Context, live: &mut Live) {
     let Some(plan) = plan(app, ctx, &live.command, &live.params) else {
-        let why =
-            if NO_UI.contains(&live.command.as_str()) { "the window has no control for it" } else { "no way through the window for these values" };
-        live.noroute = Some(why.to_owned());
+        live.noroute = Some("no way through the window for these values".to_owned());
         return;
     };
     if matches!(plan.check, Check::Doc) {
@@ -225,6 +220,8 @@ fn menu_number(out: &mut Vec<Step>, at: At, text: &str) {
     out.push(Step::new(at, Do::Triple));
     out.push(typed(text));
     out.push(key(Key::Enter, "Enter"));
+    // The menu the box is in closes once its value is in
+    out.push(key(Key::Escape, "Esc"));
 }
 
 /// A length typed in points: the box takes the unit with it
@@ -260,7 +257,18 @@ fn file(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         return None;
     }
     let tile = p.get("theme").and_then(Value::as_str).filter(|theme| !theme.is_empty()).unwrap_or("Blank Presentation");
-    let steps = vec![Step::click(At::Tab("File")), Step::click(At::Nth("New".to_owned(), 0)), item(tile)];
+    // The start screen has no File tab: its own tiles show Blank and the first five themes, the rest under More themes
+    let steps = if app.session.active().is_none() {
+        let shown = tile == "Blank Presentation" || deckcraft_model::theme::builtin_themes().iter().take(5).any(|theme| theme.name == tile);
+        let mut out = Vec::new();
+        if !shown {
+            out.push(click("More themes"));
+        }
+        out.push(item(tile));
+        out
+    } else {
+        vec![Step::click(At::Tab("File")), Step::click(At::Nth("New".to_owned(), 0)), item(tile)]
+    };
     Plan::ui(steps, Check::Opened(app.session.documents().len()))
 }
 
@@ -607,6 +615,16 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             }
             Plan::doc(out).map(Plan::lenient)
         }
+        "slide.rename" if only(p, &["index", "name"]) => {
+            let at = p.get("index").and_then(Value::as_u64).map_or(now, |at| at as usize);
+            if at >= count {
+                return None;
+            }
+            let mut out = vec![Step::context(At::Thumb(at)), item("Rename Slide…")];
+            typed_field(&mut out, At::Field("Name:".to_owned(), Find::Lowest), text("name")?, false);
+            out.push(lowest("Rename"));
+            Plan::doc(out).map(Plan::lenient)
+        }
         "section.rename" => {
             let section = state.doc.sections.get(p.get("index")?.as_u64()? as usize)?;
             let mut out = Vec::new();
@@ -685,9 +703,19 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         if app.ui.view == mode && app.show.is_none() {
             return None;
         }
-        // A show (Reading view) ends with Esc before the view changes
-        let mut out: Vec<Step> = app.show.is_some().then(|| key(Key::Escape, "Esc")).into_iter().collect();
-        out.extend(tab(app, "View"));
+        // Reading view ends with its bar's Close, back to the view it was opened from; a show ends with Esc
+        let reading = app.show.as_ref().is_some_and(|show| show.reading);
+        let mut out: Vec<Step> = Vec::new();
+        if reading {
+            out.push(lowest("Close"));
+            if app.ui.view == mode {
+                return Plan::ui(out, Check::View(mode));
+            }
+            out.push(Step::click(At::Tab("View")));
+        } else {
+            out.extend(app.show.is_some().then(|| key(Key::Escape, "Esc")));
+            out.extend(tab(app, "View"));
+        }
         out.push(click(button));
         Plan::ui(out, Check::View(mode))
     };
@@ -867,13 +895,17 @@ fn colour_menu(out: &mut Vec<Step>, p: &Value, opener: &str, none: &str) -> Opti
         out.push(item(none));
         return Some(());
     }
-    let color = hex(p)?;
+    swatch(out, &hex(p)?);
+    Some(())
+}
+
+/// A colour in an open colour menu: its standard swatch, else its hex typed
+fn swatch(out: &mut Vec<Step>, color: &str) {
     let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
     match standard {
         Some((_, name)) => out.push(item(*name)),
-        None => hex_field(out, &color),
+        None => hex_field(out, color),
     }
-    Some(())
 }
 
 fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
@@ -905,9 +937,15 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click("Text Fill"));
             menu_number(&mut out, At::Field("Transparency".to_owned(), Find::Lowest), &format!("{}%", number(value * 100.0)));
         }
-        "format.textOutline" if only(p, &["color"]) => {
+        "format.textOutline" if only(p, &["color", "width"]) => {
             out.extend(tab(app, "Shape Format"));
             colour_menu(&mut out, p, "Text Outline", "No Outline")?;
+            // Its thickness after its colour, from the menu's Weight list
+            let width = p.get("width").and_then(Value::as_f64).unwrap_or(0.75);
+            if hex(p).is_some() && width != 0.75 {
+                [0.25, 0.5, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].contains(&width).then_some(())?;
+                out.extend([click("Text Outline"), item("Weight"), item(format!("{width} pt"))]);
+            }
         }
         "format.font" if only(p, &["family"]) => {
             out.extend(home);
@@ -1070,8 +1108,9 @@ fn select_one(app: &SlideApp, id: ShapeId) -> Vec<Step> {
 /// The menu's submenu opened by its row, then its item, then Esc where the menu stays open
 fn submenu(out: &mut Vec<Step>, opener: &str, row: &str, entry: &str, stays: bool) {
     out.extend([click(opener), item(row), item(entry)]);
+    // A menu that stays open after its pick closes with Esc, once for the submenu and once for the menu
     if stays {
-        out.push(key(Key::Escape, "Esc"));
+        out.extend([key(Key::Escape, "Esc"), key(Key::Escape, "Esc")]);
     }
 }
 
@@ -1141,14 +1180,22 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             menu_number(&mut out, At::Field("Smooth Corners".to_owned(), Find::First), &number(smoothing));
         }
         // Action Settings, from Insert's Action menu: a link to the next slide, or none
-        "shape.action" if only(p, &["action"]) => {
+        "shape.action" if only(p, &["action", "on"]) => {
             let choice = match text("action")? {
+                // Hyperlink to: opens on Next Slide
                 "next" => "Hyperlink to:",
                 "none" => "None",
+                "playMedia" => "Play the shape's media",
                 _ => return None,
             };
             out.extend(tab(app, "Insert"));
-            out.extend([click("Action"), item("Action Settings…"), click(choice), lowest("OK")]);
+            out.extend([click("Action"), item("Action Settings…")]);
+            match text("on") {
+                None | Some("click") => {}
+                Some("hover") => out.push(click("Mouse Over")),
+                Some(_) => return None,
+            }
+            out.extend([click(choice), lowest("OK")]);
         }
         "shape.quickStyle" if only(p, &["index"]) => {
             out.extend(tab(app, "Shape Format"));
@@ -1201,6 +1248,10 @@ fn line(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         } else {
             // A weight the menu does not list: the Format Pane's Line Width box
             open_pane(app, out, "format")?;
+            // The pane opens on the page it was last on: the Line Width box is on Fill & Line
+            if app.ui.format_tab != "fill" {
+                out.push(Step::click(At::InPane("Fill & Line".to_owned(), 0)));
+            }
             number_field(out, "Width", &points(width));
             tabbed = true;
         }
@@ -1229,6 +1280,16 @@ fn effects(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
     let given: Vec<&String> = p.as_object()?.keys().filter(|key| !matches!(key.as_str(), "id" | "ids")).collect();
     let [effect] = given.as_slice() else { return None };
     let value = p.get(effect.as_str())?;
+    // A glow of a colour: its size, then the colour from Glow Colors
+    if effect.as_str() == "glow" && value.get("color").is_some() {
+        let r = value.get("radius").and_then(Value::as_f64).unwrap_or(8.0);
+        [5.0, 8.0, 11.0, 18.0].contains(&r).then_some(())?;
+        let color = hex(value)?;
+        out.extend(tab(app, "Shape Format"));
+        out.extend([click("Shape Effects"), item("Glow"), item(format!("{r} pt glow")), item("Glow Colors")]);
+        swatch(out, &color);
+        return Some(());
+    }
     let pick = |rows: &[(&str, &str)]| rows.iter().find(|(id, _)| Some(*id) == value.as_str()).map(|(_, shown)| (*shown).to_owned());
     let (row, entry) = match effect.as_str() {
         "shadow" => (
@@ -1256,7 +1317,8 @@ fn effects(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
     Some(())
 }
 
-/// The Glow submenu's item: none, or a size it offers in the theme's colour (a glow of another colour is not in it)
+/// The Glow submenu's item: none, or a size it offers in the theme's colour (one of another colour goes through Glow
+/// Colors)
 fn glow(value: &Value) -> Option<String> {
     if value.is_null() || value.as_str() == Some("none") {
         return Some("No Glow".to_owned());
@@ -1527,7 +1589,7 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.extend([click("Table"), Step::click(At::Grid(rows as usize, cols as usize))]);
             into_box(&mut out, p, false)?;
         }
-        "insert.chart" if only(p, &["type", "rect"]) => {
+        "insert.chart" if only(p, &["type", "rect", "categories", "series", "title"]) => {
             let rows = [
                 ("column", "Clustered Column"),
                 ("bar", "Clustered Bar"),
@@ -1540,6 +1602,28 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let shown = rows.iter().find(|(id, _)| *id == text("type").unwrap_or("column"))?.1;
             out.extend([click("Chart"), item(shown)]);
             into_box(&mut out, p, false)?;
+            // Its title and data set on the chart it made, as a person does
+            let kind = deckcraft_model::chart::ChartType::MAIN
+                .iter()
+                .find(|kind| format!("{kind:?}").eq_ignore_ascii_case(text("type").unwrap_or("column")))?;
+            let made = deckcraft_model::chart::Chart::sample(*kind);
+            if let Some(title) = p.get("title").and_then(Value::as_str).filter(|title| Some(*title) != made.title.as_deref()) {
+                out.extend([click("Chart Elements"), item("Chart Title…")]);
+                typed_field(&mut out, At::Field("Title:".to_owned(), Find::Lowest), title, false);
+                out.push(lowest("OK"));
+            }
+            if p.get("categories").is_some() || p.get("series").is_some() {
+                let mut data = p.clone();
+                if data.get("categories").is_none() {
+                    data["categories"] = json!(made.categories);
+                }
+                if data.get("series").is_none() {
+                    data["series"] = made.series.iter().map(|one| json!({"name": one.name, "values": one.values})).collect();
+                }
+                // A sheet smaller than the one it opens with is not made through it: the chart is made, and the window's
+                // result is checked
+                let _ = sheet(&mut out, &made, &data);
+            }
         }
         "insert.icon" if only(p, &["name", "rect"]) => {
             let icon = deckcraft_engine::icons::find(text("name")?)?;
@@ -1588,15 +1672,61 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(lowest("OK"));
         }
         // The dialog always names its language (English unless changed) and updating: other values have no way through it
-        "insert.dateTime"
-            if text("format").is_none_or(|format| format == "datetime1")
-                && text("language") == Some("en-US")
-                && p.get("update").and_then(Value::as_bool).is_none_or(|update| update)
-                && only(p, &["format", "language", "update"]) =>
-        {
-            out.extend([click("Date & Time"), lowest("OK")]);
+        // The dialog opens on English (United States) and the first format; a call with no language is checked against
+        // what the dialog's English gives
+        "insert.dateTime" if text("language").is_none_or(|language| language == "en-US") && only(p, &["format", "language", "update"]) => {
+            out.push(click("Date & Time"));
+            let format = text("format").unwrap_or("datetime1");
+            if format != "datetime1" {
+                let rows = crate::dialogs::date_time::date_rows("en-US");
+                let sample = rows.iter().find(|(kind, _)| *kind == format)?.1.clone();
+                out.push(Step::click(At::Named(sample, Find::Lowest)));
+            }
+            if p.get("update").and_then(Value::as_bool) == Some(false) {
+                out.push(Step::click(At::Check("Update automatically".to_owned())));
+            }
+            out.push(lowest("OK"));
         }
         "insert.slideNumber" => out.push(click("Slide Number")),
+        // The Zoom picker: its kind, then a tick by each slide or section, then Insert
+        "insert.zoom" if only(p, &["kind", "slides", "sections"]) => {
+            let state = app.session.active()?;
+            let (kind, key, shown) = match text("kind").unwrap_or("slide") {
+                "slide" => (0u8, "slides", "Slide Zoom"),
+                "section" => (1, "sections", "Section Zoom"),
+                "summary" => (2, "slides", "Summary Zoom"),
+                _ => return None,
+            };
+            let mut want: Vec<usize> = p.get(key)?.as_array()?.iter().map(|at| at.as_u64().map(|at| at as usize)).collect::<Option<_>>()?;
+            want.sort_unstable();
+            want.dedup();
+            let labels: Vec<String> = if kind == 1 {
+                state.doc.sections.iter().map(|section| section.name.clone()).collect()
+            } else {
+                state
+                    .doc
+                    .slides
+                    .iter()
+                    .enumerate()
+                    .map(|(i, slide)| format!("{}. {}", i + 1, slide.title().lines().next().unwrap_or("").trim()))
+                    .collect()
+            };
+            // The picker keeps what was ticked while it stays the same kind
+            let ticked: &[usize] = if app.insert_zoom.kind == kind { &app.insert_zoom.picked } else { &[] };
+            out.push(click("Zoom"));
+            if app.insert_zoom.kind != kind {
+                out.push(click(shown));
+            }
+            for (i, label) in labels.iter().enumerate() {
+                if want.contains(&i) != ticked.contains(&i) {
+                    out.push(Step::click(At::Check(label.clone())));
+                }
+            }
+            if want.iter().any(|at| *at >= labels.len()) || want.is_empty() {
+                return None;
+            }
+            out.push(lowest("Insert"));
+        }
         "insert.actionButton" if only(p, &["kind", "rect"]) => {
             p.get("rect")?;
             // The shape the kind draws, by the name its tile shows; a kind that links to the next slide sets that link
@@ -1661,22 +1791,28 @@ fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.extend(tab(app, "Layout"));
             out.push(click("Split Cells"));
         }
-        "table.cellFill" if p.get("cells").is_none() => {
+        "table.cellFill" => {
             pick(&mut out);
+            in_cells(&mut out, id, p)?;
             out.extend(tab(app, "Table Design"));
             colour_menu(&mut out, p, "Shading options", "No Fill")?;
         }
-        "table.cellAlign" => {
+        "table.cellAlign" if only(p, &["align", "anchor", "cells"]) => {
             pick(&mut out);
-            if let Some(align) = p.get("align").and_then(Value::as_str) {
-                if p.get("anchor").is_some() {
-                    return None;
-                }
+            in_cells(&mut out, id, p)?;
+            let align = p.get("align").and_then(Value::as_str);
+            if let Some(align) = align {
                 out.extend(tab(app, "Home"));
                 let rows = [("left", "Align Left"), ("center", "Center"), ("right", "Align Right"), ("justify", "Justify")];
                 out.push(click(rows.iter().find(|(id, _)| *id == align)?.1));
-            } else {
-                out.extend(tab(app, "Layout"));
+            }
+            // The vertical place on the Layout tab, after the horizontal one on Home
+            if align.is_none() || p.get("anchor").is_some() {
+                if align.is_some() {
+                    out.push(Step::click(At::Tab("Layout")));
+                } else {
+                    out.extend(tab(app, "Layout"));
+                }
                 let shown = match p.get("anchor").and_then(Value::as_str) {
                     Some("middle") => "Center",
                     Some("bottom") => "Bottom",
@@ -1687,28 +1823,35 @@ fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         }
         "table.options" => {
             let given: Vec<(&String, &Value)> = p.as_object()?.iter().filter(|(key, _)| key.as_str() != "id").collect();
-            let [(name, want)] = given.as_slice() else { return None };
             let table = match &state.shape(id)?.kind {
                 deckcraft_model::ShapeKind::Table(table) => table.clone(),
                 _ => return None,
             };
-            let (now, shown) = match name.as_str() {
-                "headerRow" => (table.first_row, "Header Row"),
-                "totalRow" => (table.last_row, "Total Row"),
-                "bandedRows" => (table.band_row, "Banded Rows"),
-                "firstColumn" => (table.first_col, "First Column"),
-                "lastColumn" => (table.last_col, "Last Column"),
-                _ => return None,
-            };
-            if want.as_bool()? == now {
+            let mut clicks = Vec::new();
+            for (name, want) in given {
+                let (now, shown) = match name.as_str() {
+                    "headerRow" => (table.first_row, "Header Row"),
+                    "totalRow" => (table.last_row, "Total Row"),
+                    "bandedRows" => (table.band_row, "Banded Rows"),
+                    "bandedColumns" => (table.band_col, "Banded Columns"),
+                    "firstColumn" => (table.first_col, "First Column"),
+                    "lastColumn" => (table.last_col, "Last Column"),
+                    _ => return None,
+                };
+                if want.as_bool()? != now {
+                    clicks.push(click(shown));
+                }
+            }
+            if clicks.is_empty() {
                 return None;
             }
             pick(&mut out);
             out.extend(tab(app, "Table Design"));
-            out.push(click(shown));
+            out.extend(clicks);
         }
         "table.borders" => {
             pick(&mut out);
+            in_cells(&mut out, id, p)?;
             borders(app, &mut out, p)?;
         }
         "table.drawLine" => {
@@ -1728,9 +1871,22 @@ fn table(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(Step::click(At::SlidePoint(at.first()?.as_f64()?, at.get(1)?.as_f64()?)));
             out.push(click("Table Eraser"));
         }
-        "table.columnWidth" | "table.rowHeight" if p.get("keepTotal").is_none() => {
+        // The size typed in the Layout tab's Height or Width box, with the caret in a cell of that row or column
+        "table.columnWidth" | "table.rowHeight" if only(p, &["row", "col", "height", "width"]) => {
+            let (at, (name, key)) = if command == "table.rowHeight" {
+                ((p.get("row")?.as_u64()? as usize, 0), ("Height", "height"))
+            } else {
+                ((0, p.get("col")?.as_u64()? as usize), ("Width", "width"))
+            };
+            let size = p.get(key)?.as_f64()?;
             pick(&mut out);
-            table_border_drag(app, &mut out, command, p, id)?;
+            let editing = state.selection.text.as_ref().and_then(|text| text.cell.filter(|_| text.shape == id));
+            let in_line = editing.is_some_and(|cell| if command == "table.rowHeight" { cell.0 == at.0 } else { cell.1 == at.1 });
+            if !in_line {
+                out.push(Step::click(At::Cell(id, at.0, at.1)));
+            }
+            out.extend(tab(app, "Layout"));
+            typed_field(&mut out, At::Field(name.to_owned(), Find::Lowest), &points(size), true);
         }
         _ => return None,
     }
@@ -1752,7 +1908,7 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         ("insideV", "Inside Vertical Border"),
     ];
     let shown = which.iter().find(|(id, _)| Some(*id) == p.get("which").and_then(Value::as_str))?.1;
-    if !only(p, &["which", "color", "width"]) {
+    if !only(p, &["which", "color", "width", "cells"]) {
         return None;
     }
     out.extend(tab(app, "Table Design"));
@@ -1777,28 +1933,20 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
     Some(())
 }
 
-/// A column's right border or a row's bottom border dragged to the size
-fn table_border_drag(app: &SlideApp, out: &mut Vec<Step>, command: &str, p: &Value, id: ShapeId) -> Option<()> {
-    let state = app.session.active()?;
-    let x = xfrm(app, id)?;
-    let table = match &state.shape(id)?.kind {
-        deckcraft_model::ShapeKind::Table(table) => table.clone(),
-        _ => return None,
-    };
-    if command == "table.columnWidth" {
-        let col = p.get("col")?.as_u64()? as usize;
-        let left: f64 = table.cols.iter().take(col + 1).sum();
-        let width = p.get("width")?.as_f64()?;
-        let edge = x.x + left;
-        let y = x.y + table.rows.first()?.height / 2.0;
-        out.push(Step::drag(At::SlidePoint(edge, y), At::SlidePoint(edge + width - table.cols.get(col)?, y)));
-    } else {
-        let row = p.get("row")?.as_u64()? as usize;
-        let top: f64 = table.rows.iter().take(row + 1).map(|row| row.height).sum();
-        let height = p.get("height")?.as_f64()?;
-        let edge = x.y + top;
-        let x_at = x.x + table.cols.first()? / 2.0;
-        out.push(Step::drag(At::SlidePoint(x_at, edge), At::SlidePoint(x_at, edge + height - table.rows.get(row)?.height)));
+/// The cells a table command names, picked in the table: one cell clicked, a block dragged across from its first
+/// cell; a list that is not one block of cells has no way
+fn in_cells(out: &mut Vec<Step>, id: ShapeId, p: &Value) -> Option<()> {
+    let Some(cells) = p.get("cells") else { return Some(()) };
+    let cells: Vec<(usize, usize)> =
+        cells.as_array()?.iter().map(|at| Some((at.get(0)?.as_u64()? as usize, at.get(1)?.as_u64()? as usize))).collect::<Option<_>>()?;
+    let (top, left) = (cells.iter().map(|at| at.0).min()?, cells.iter().map(|at| at.1).min()?);
+    let (bottom, right) = (cells.iter().map(|at| at.0).max()?, cells.iter().map(|at| at.1).max()?);
+    if cells.len() != (bottom - top + 1) * (right - left + 1) {
+        return None;
+    }
+    out.push(Step::click(At::Cell(id, top, left)));
+    if (top, left) != (bottom, right) {
+        out.push(Step::drag(At::Cell(id, top, left), At::Cell(id, bottom, right)));
     }
     Some(())
 }
@@ -1819,6 +1967,51 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                 .find(|kind| format!("{kind:?}").eq_ignore_ascii_case(text("type").unwrap_or("")))?;
             out.extend(tab(app, "Chart Design"));
             out.extend([click("Change Chart Type"), item(kind.label())]);
+        }
+        "chart.options" if only(p, &["title", "legend", "dataLabels", "gridlines"]) => {
+            let chart = chart_of(app, p)?;
+            out.extend(tab(app, "Chart Design"));
+            let start = out.len();
+            if let Some(title) = p.get("title") {
+                let want = title.as_str().filter(|title| !title.is_empty());
+                if want != chart.title.as_deref() {
+                    out.extend([click("Chart Elements"), item("Chart Title…")]);
+                    typed_field(&mut out, At::Field("Title:".to_owned(), Find::Lowest), want.unwrap_or(""), false);
+                    if want.is_none() {
+                        out.push(key(Key::Delete, "Del"));
+                    }
+                    out.push(lowest("OK"));
+                }
+            }
+            if let Some(legend) = p.get("legend") {
+                let want = legend.as_str();
+                let row = match want {
+                    None => "None",
+                    Some("t") => "Top",
+                    Some("b") => "Bottom",
+                    Some("l") => "Left",
+                    Some("r") => "Right",
+                    Some(_) => return None,
+                };
+                if want != chart.legend.as_deref() {
+                    out.extend([click("Chart Elements"), item("Legend"), item(row)]);
+                }
+            }
+            for (name, row, now) in [("dataLabels", "Data Labels", chart.data_labels), ("gridlines", "Gridlines", chart.gridlines)] {
+                if let Some(want) = p.get(name) {
+                    if want.as_bool()? != now {
+                        out.extend([click("Chart Elements"), item(row)]);
+                    }
+                }
+            }
+            if out.len() == start {
+                return None;
+            }
+        }
+        "chart.data" if only(p, &["categories", "series"]) => {
+            let chart = chart_of(app, p)?;
+            out.extend(tab(app, "Chart Design"));
+            sheet(&mut out, chart, p)?;
         }
         "animation.add" if only(p, &["effect", "class"]) => {
             use deckcraft_model::anim::{ANIMATIONS, AnimClass};
@@ -2015,6 +2208,18 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     match command {
         // A node with its text after the last one: Enter at the end of the last row in the text pane adds the row, and
         // its text is typed there
+        // A node with its text after the last one: the text pane's + Add on the last row, the text typed in the row it
+        // adds, and a click back on the row above, which ends the typing and keeps the text
+        "smartArt.addNode" if only(p, &["text"]) && text("text").is_some_and(|text| !text.is_empty()) => {
+            let (_, d) = graphic?;
+            let last = d.nodes.len().checked_sub(1)?;
+            if d.nodes[last].level != 0 {
+                return None;
+            }
+            out.extend(tab(app, "Diagram Design"));
+            in_text_pane(&mut out, last);
+            out.extend([lowest("+ Add"), typed(text("text")?), Step::click(At::Nth("Diagram text".to_owned(), last))]);
+        }
         "smartArt.addNode" if only(p, &["position"]) => {
             graphic?;
             let rows = [
@@ -2091,8 +2296,8 @@ fn design(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Pla
                 out.push(Step::click(At::InPane("Apply to All".to_owned(), 0)));
             }
         }
-        // The gallery's style goes on every slide: a style for one slide has no way through it
-        "design.background" if only(p, &["style", "all"]) && p.get("all").and_then(Value::as_bool) == Some(true) => {
+        // The gallery's style goes on every slide: for one slide it is still picked there, and the window's result checked
+        "design.background" if only(p, &["style", "all"]) => {
             out.extend(tab(app, "Design"));
             out.extend([click("Background Styles"), item(format!("Style {}", p.get("style")?.as_u64()?))]);
         }
@@ -2181,12 +2386,29 @@ fn comments(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let index = || p.get("index").and_then(Value::as_u64).map(|at| at as usize);
     let mut out: Vec<Step> = Vec::new();
     match command {
-        "comment.add" if only(p, &["text", "id"]) => {
-            if let Some(id) = named(p).first() {
-                out.extend(select_one(app, *id));
+        "comment.add" if only(p, &["text", "id", "x", "y"]) => {
+            let state = app.session.active()?;
+            let id = named(p).first().copied();
+            let mut selected = state.selection.shapes.clone();
+            if let Some(id) = id {
+                out.extend(select_one(app, id));
+                selected = vec![id];
             }
-            out.extend(tab(app, "Review"));
-            out.push(click("New Comment"));
+            let want = selected.first().copied();
+            let at = p.get("x").and_then(Value::as_f64).zip(p.get("y").and_then(Value::as_f64));
+            // At a point: the slide's own menu opened there, which places it there, on the shape a right click there
+            // leaves selected; else the Review tab's, which places it at the slide's corner
+            let hit = at.map(|(x, y)| app.session.hit_test(deckcraft_engine::geom::Point::new(x, y), 0.0).map(|hit| hit_id(&hit)));
+            let on = hit.map(|hit| if hit.is_some_and(|hit| selected.contains(&hit)) { want } else { hit });
+            match at {
+                Some((x, y)) if on == Some(want) && state.selection.text.is_none() => {
+                    out.extend([Step::context(At::SlidePoint(x, y)), item("New Comment")]);
+                }
+                _ => {
+                    out.extend(tab(app, "Review"));
+                    out.push(click("New Comment"));
+                }
+            }
             typed_field(&mut out, At::Field("Comment".to_owned(), Find::Lowest), text("text")?, false);
             out.push(lowest("Post"));
         }
@@ -2319,10 +2541,10 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             if guide.vertical { slide_point(pos, size.height * 0.04) } else { slide_point(size.width * 0.04, pos) }
         }
         At::ThumbHalf(index, lower) => {
-            // Near the thumbnail's edge, where the drop's line shows before or after it, not on its middle
+            // Near the thumbnail's lower edge, where the drop's line shows after it; before it, just above its top edge,
+            // in the gap the line shows in (on the thumbnail's own upper part the list still drops after it)
             let rect = thumb(app, ctx, Some(*index))?;
-            let dy = rect.height() * 0.42;
-            Some(point(rect.center() + Vec2::new(0.0, if *lower { dy } else { -dy })))
+            Some(point(if *lower { rect.center() + Vec2::new(0.0, rect.height() * 0.42) } else { Pos2::new(rect.center().x, rect.top() - 4.0) }))
         }
         At::Placeholder(title) => {
             let slide = state.doc.slides.get(state.selection.slide)?;
@@ -2340,23 +2562,9 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             let now = xfrm(app, *id)?;
             slide_point(x + now.w / 2.0, y + now.h / 2.0)
         }
-        At::Sel(spot) => {
-            let id = *state.selection.shapes.first()?;
-            let now = xfrm(app, id)?;
-            match spot {
-                Spot::Centre => match grab(app, id) {
-                    None => shape(app, id).map(|rect| point(rect.center())),
-                    Some((dx, dy)) => slide_point(now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy).filter(|rect| rect.center().is_finite()),
-                },
-                Spot::Handle(k) => handle(app, id, *k).map(point),
-                Spot::MovedTo(x, y) => {
-                    let (dx, dy) = grab(app, id).unwrap_or_default();
-                    slide_point(x + now.w / 2.0 + dx, y + now.h / 2.0 + dy).filter(|rect| rect.center().is_finite())
-                }
-                Spot::Wide(w) => slide_point(now.x + w, now.y + now.h),
-                Spot::Sized(w, h) => slide_point(now.x + w, now.y + h),
-            }
-        }
+        At::Sel(spot) => spot_on(app, *state.selection.shapes.first()?, *spot),
+        // Only once the window selected what it made: the shape under where it lands is another one
+        At::Made(id, spot) => state.selection.shapes.contains(id).then(|| spot_on(app, *id, *spot)).flatten(),
         At::InPane(name, nth) => in_pane(ctx, name, *nth),
         At::Nth(name, nth) => nth_named(ctx, name, *nth, None),
         At::DialogField => dialog_field(ctx),
@@ -2365,7 +2573,99 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             super::super::caret(app, text.shape, text.cell, Some((*para, *at))).map(|at| point(at + Vec2::new(2.0, 0.0)))
         }
         At::Grid(rows, cols) => grid_square(ctx, *rows, *cols),
+        At::Sheet(row, col) => craft::automation::pointer::noted(ctx, ("chart data cell", *row as u32, *col as u32)).map(|rect| point(rect.center())),
         _ => None,
+    }
+}
+
+/// The chart's data sheet opened with Edit Data and typed to the categories and series `p` gives, then OK: its
+/// cells that differ from `chart`'s, with rows and series added first where it has fewer
+fn sheet(out: &mut Vec<Step>, chart: &deckcraft_model::chart::Chart, p: &Value) -> Option<()> {
+    let categories: Vec<String> = p.get("categories")?.as_array()?.iter().map(|at| at.as_str().map(str::to_owned)).collect::<Option<_>>()?;
+    let series = p.get("series")?.as_array()?;
+    let mut want: Vec<Vec<String>> = vec![vec![String::new()]];
+    for one in series {
+        want[0].push(one.get("name")?.as_str()?.to_owned());
+    }
+    for (at, category) in categories.iter().enumerate() {
+        let mut row = vec![category.clone()];
+        for one in series {
+            let value = one.get("values")?.as_array()?.get(at).and_then(Value::as_f64);
+            row.push(value.map(|value| value.to_string()).unwrap_or_default());
+        }
+        want.push(row);
+    }
+    let (rows, cols) = (chart.categories.len() + 1, chart.series.len() + 1);
+    // The sheet only grows: a smaller one is not made through it
+    if want.len() < rows || want[0].len() < cols {
+        return None;
+    }
+    let now = |row: usize, col: usize| -> String {
+        match (row, col) {
+            (0, 0) => String::new(),
+            (0, col) => chart.series.get(col - 1).map(|one| one.name.clone()).unwrap_or_default(),
+            (row, 0) => chart.categories.get(row - 1).cloned().unwrap_or_default(),
+            (row, col) => chart
+                .series
+                .get(col - 1)
+                .and_then(|one| one.values.get(row - 1).copied().flatten())
+                .map(|value| value.to_string())
+                .unwrap_or_default(),
+        }
+    };
+    out.push(click("Edit Data"));
+    for _ in rows..want.len() {
+        out.push(lowest("+ Row"));
+    }
+    for _ in cols..want[0].len() {
+        out.push(lowest("+ Series"));
+    }
+    for (row, cells) in want.iter().enumerate() {
+        for (col, cell) in cells.iter().enumerate() {
+            if *cell == now(row, col) {
+                continue;
+            }
+            out.push(Step::click(At::Sheet(row, col)));
+            // Typing in a picked cell takes its old text, Enter keeps it; an empty one is cleared with Delete
+            if cell.is_empty() {
+                out.push(key(Key::Delete, "Del"));
+            } else {
+                out.extend([typed(cell), key(Key::Enter, "Enter")]);
+            }
+        }
+    }
+    out.push(lowest("OK"));
+    Some(())
+}
+
+/// The chart a chart command works on: the one it names, else the one selected
+fn chart_of<'a>(app: &'a SlideApp, p: &Value) -> Option<&'a deckcraft_model::chart::Chart> {
+    let state = app.session.active()?;
+    let ids = named(p);
+    let id = ids.first().copied().or_else(|| state.selection.shapes.first().copied())?;
+    match &state.shape(id)?.kind {
+        deckcraft_model::ShapeKind::Chart(chart) => Some(chart.as_ref()),
+        _ => None,
+    }
+}
+
+/// Where `spot` is on shape `id`
+fn spot_on(app: &SlideApp, id: ShapeId, spot: Spot) -> Option<Rect> {
+    let point = |at: Pos2| Rect::from_center_size(at, Vec2::ZERO);
+    let slide_point = |x: f64, y: f64| on_screen(app, x, y, 0.0, 0.0).map(|rect| point(rect.center())).or_else(|| on_point(app, x, y));
+    let now = xfrm(app, id)?;
+    match spot {
+        Spot::Centre => match grab(app, id) {
+            None => shape(app, id).map(|rect| point(rect.center())),
+            Some((dx, dy)) => slide_point(now.x + now.w / 2.0 + dx, now.y + now.h / 2.0 + dy).filter(|rect| rect.center().is_finite()),
+        },
+        Spot::Handle(k) => handle(app, id, k).map(point),
+        Spot::MovedTo(x, y) => {
+            let (dx, dy) = grab(app, id).unwrap_or_default();
+            slide_point(x + now.w / 2.0 + dx, y + now.h / 2.0 + dy).filter(|rect| rect.center().is_finite())
+        }
+        Spot::Wide(w) => slide_point(now.x + w, now.y + now.h),
+        Spot::Sized(w, h) => slide_point(now.x + w, now.y + h),
     }
 }
 

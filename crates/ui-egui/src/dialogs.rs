@@ -20,7 +20,7 @@ mod choice_forms;
 mod closing;
 mod columns;
 mod custom_shows;
-mod date_time;
+pub(crate) mod date_time;
 mod equation;
 mod export;
 mod find;
@@ -148,6 +148,8 @@ pub(crate) const FORMS: &[(&str, FormSpec)] = &[
     ("comment", FormSpec::new(insert_forms::comment::open, insert_forms::comment::finish, false)),
     ("outline", FormSpec::new(insert_forms::outline::open, insert_forms::outline::finish, false)),
     ("renameSection", FormSpec::new(insert_forms::rename_section::open, insert_forms::rename_section::finish, false)),
+    ("renameSlide", FormSpec::new(insert_forms::rename_slide::open, insert_forms::rename_slide::finish, false)),
+    ("chartTitle", FormSpec::new(insert_forms::chart_title::open, insert_forms::chart_title::finish, false)),
     ("renameShape", FormSpec::new(insert_forms::rename_shape::open, insert_forms::rename_shape::finish, false)),
     ("renameLayout", FormSpec::new(insert_forms::rename_layout::open, insert_forms::rename_layout::finish, false)),
     ("equation", FormSpec::new(insert_forms::equation::open, insert_forms::equation::finish, false)),

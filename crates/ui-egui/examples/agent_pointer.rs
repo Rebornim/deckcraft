@@ -315,7 +315,7 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("design.variant", json!({"index": 2})),
         ("transition.set", json!({"kind": "push"})),
         ("animation.add", json!({"effect": "fly", "ids": ["$chart"]})),
-        ("comment.add", json!({"text": "Check the numbers"})),
+        ("comment.add", json!({"text": "Check the numbers", "x": 620.0, "y": 160.0})),
         ("slide.notes", json!({"text": "Talk about the chart"})),
         ("slide.duplicate", json!({})),
         ("slide.move", json!({"from": 3, "to": 0})),
@@ -493,10 +493,10 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("table.merge", json!({"id": "$t", "from": [0, 0], "to": [0, 1]})),
         ("table.split", json!({"id": "$t", "cell": [0, 0]})),
         ("table.selectCells", json!({"id": "$t", "from": [1, 1], "to": [2, 2]})),
-        ("table.cellFill", json!({"id": "$t", "color": "#FFF3BF"})),
-        ("table.borders", json!({"id": "$t", "which": "outside", "color": "#333333", "width": 2.0})),
-        ("table.cellAlign", json!({"id": "$t", "align": "center"})),
-        ("table.options", json!({"id": "$t", "bandedRows": false})),
+        ("table.cellFill", json!({"id": "$t", "color": "#FFF3BF", "cells": [[1, 1]]})),
+        ("table.borders", json!({"id": "$t", "which": "outside", "color": "#333333", "width": 2.25})),
+        ("table.cellAlign", json!({"id": "$t", "align": "center", "anchor": "middle"})),
+        ("table.options", json!({"id": "$t", "bandedRows": false, "firstColumn": true})),
         ("table.columnWidth", json!({"id": "$t", "col": 0, "width": 120.0})),
         ("table.rowHeight", json!({"id": "$t", "row": 0, "height": 40.0})),
         ("table.distributeColumns", json!({"id": "$t"})),
@@ -512,7 +512,10 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("insert.chart=c", json!({"type": "line", "rect": [120.0, 80.0, 480.0, 300.0]})),
         ("chart.type", json!({"type": "pie", "id": "$c"})),
         ("chart.type", json!({"type": "bar", "id": "$c"})),
-        ("chart.data", json!({"categories": ["Q1", "Q2", "Q3"], "series": [{"name": "Sales", "values": [3.0, 5.0, 4.0]}], "id": "$c"})),
+        (
+            "chart.data",
+            json!({"categories": ["Q1", "Q2", "Q3", "Q4", "Q5"], "series": [{"name": "Sales", "values": [4.2, 2.8, 3.6, 4.7, 6.0]}, {"name": "Series 2", "values": [2.6, 4.1, 1.9, 3.0, 3.5]}, {"name": "Series 3", "values": [2.1, 2.4, 3.3, 5.1, 4.0]}], "id": "$c"}),
+        ),
         ("chart.options", json!({"legend": "b", "dataLabels": true, "id": "$c"})),
         ("chart.options", json!({"gridlines": false, "id": "$c"})),
         ("animation.add", json!({"effect": "zoom", "ids": ["$c"]})),
@@ -751,7 +754,10 @@ fn main() {
             let agents =
                 Agents::new(Some(link), "DeckCraft trial".into(), AgentSwitch::fixed(true, true), AgentSettings::default(), Box::new(|_| Ok(())));
             app.with_agents(agents.with_default_folder(Some(folder)));
-            app.session.execute("file.new", &json!({})).ok();
+            // The tour from its first step starts on the start screen, as the app opens, with no deck
+            if !(tour && from == 1) {
+                app.session.execute("file.new", &json!({})).ok();
+            }
             if bulk {
                 *made.lock().unwrap() = bulk_deck(&mut app);
             }
@@ -846,13 +852,16 @@ fn main() {
         _ if bulk => bulk_calls(&stars.lock().unwrap()),
         // The tester's Shapes list was left scrolled down by a shape picked near its end: one is picked through the
         // window first, and taken out, so the list opens there as it did for them
-        _ if tour => [
-            ("shape.insert=warm", json!({"preset": "flowChartConnector", "rect": [40.0, 440.0, 40.0, 40.0]})),
-            ("edit.delete", json!({"ids": ["$warm"]})),
-        ]
-        .into_iter()
-        .chain(tour_calls().into_iter().take(to).skip(from - 1))
-        .collect(),
+        // From the first step the deck it opens comes first, then the warm-up on it
+        _ if tour => {
+            let steps: Vec<_> = tour_calls().into_iter().take(to).skip(from - 1).collect();
+            let first = usize::from(from == 1).min(steps.len());
+            let warm = [
+                ("shape.insert=warm", json!({"preset": "flowChartConnector", "rect": [40.0, 440.0, 40.0, 40.0]})),
+                ("edit.delete", json!({"ids": ["$warm"]})),
+            ];
+            steps[..first].iter().cloned().chain(warm).chain(steps[first..].iter().cloned()).collect()
+        }
         _ if shared => shared_calls(),
         _ => old,
     };

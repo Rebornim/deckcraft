@@ -13,8 +13,8 @@ use serde_json::json;
 /// The unsaved choices in the Insert Zoom popup.
 #[derive(Default)]
 pub(crate) struct ZoomPick {
-    kind: u8,
-    picked: Vec<usize>,
+    pub(crate) kind: u8,
+    pub(crate) picked: Vec<usize>,
 }
 
 /// Opens the presentation view and display groups.

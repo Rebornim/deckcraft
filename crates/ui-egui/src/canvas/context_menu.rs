@@ -46,8 +46,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui, canvas: &Response, ask: Opti
             text_items(app, ui);
         } else if app.session.active().is_some_and(|st| !st.selection.shapes.is_empty()) {
             shape_items(app, ui);
+            new_comment(app, ui, at);
         } else {
             slide_items(app, ui);
+            new_comment(app, ui, at);
         }
     });
     if !open {
@@ -221,7 +223,12 @@ fn slide_items(app: &mut SlideApp, ui: &mut Ui) {
     });
     MenuItem::command("slide.reset").label(tl!("Reset Slide")).show(ui);
     MenuItem::command(CommandRef::with_params("view.pane", json!({"pane": "background"}))).label(tl!("Format Background…")).show(ui);
+}
+
+/// A comment where the menu was opened: on the shape there, if one was clicked
+fn new_comment(app: &mut SlideApp, ui: &mut Ui, at: Pos2) {
     if MenuItem::new(tl!("New Comment")).show(ui).ran {
-        app.open_dialog("comment", json!({}));
+        let on = app.canvas_view.to_doc(at);
+        app.open_dialog("comment", json!({"x": on.x, "y": on.y}));
     }
 }

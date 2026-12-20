@@ -176,6 +176,10 @@ enum At {
     ThumbHalf(usize, bool),
     /// A place on the selected shape
     Sel(more::Spot),
+    /// A cell of the chart's data sheet: its row and column
+    Sheet(usize, usize),
+    /// A place on the shape the command makes, once it is the one selected: never another shape where it lands
+    Made(ShapeId, more::Spot),
     /// The nth control of this name in the pane that shows, top to bottom
     InPane(String, usize),
     /// The nth control of this name, top to bottom
@@ -309,6 +313,8 @@ pub(crate) struct Live {
     request: Option<ControlRequest>,
     finished_at: Option<f64>,
     failed: Option<String>,
+    /// The step whose click ring was drawn before its click
+    rung: Option<usize>,
 }
 
 impl Live {
@@ -437,6 +443,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         request: None,
         finished_at: None,
         failed: None,
+        rung: None,
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -449,6 +456,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         if live.steps.is_empty() && live.noroute.is_none() {
             live.noroute = Some("no way through the window for these values".to_owned());
         }
+        pin_made(&mut live);
         return live;
     }
     if kind == Kind::Tab {
@@ -474,7 +482,28 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
     if live.steps.is_empty() {
         live.noroute = Some("no way through the window for these values".to_owned());
     }
+    pin_made(&mut live);
     live
+}
+
+/// Steps on the selected shape work on the one shape the command makes, when it makes one: where it lands there may be
+/// an older shape, which the pointer must not take for it
+fn pin_made(live: &mut Live) {
+    let Some(expected) = live.expected.as_ref() else { return };
+    let [made] = expected.shapes[..] else { return };
+    if expected.before.doc.slides.iter().any(|slide| slide.shapes.iter().any(|shape| shape.id == made)) {
+        return;
+    }
+    for step in &mut live.steps {
+        if let At::Sel(spot) = step.at {
+            step.at = At::Made(made, spot);
+        }
+        if let Do::DragTo(to) = &mut step.act
+            && let At::Sel(spot) = **to
+        {
+            **to = At::Made(made, spot);
+        }
+    }
 }
 
 /// The commands the window runs as a person does the command: a text box made empty, typed in, and left, as Text
@@ -873,6 +902,8 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         | At::GuideMoved(..)
         | At::ThumbHalf(..)
         | At::Sel(_)
+        | At::Made(..)
+        | At::Sheet(..)
         | At::InPane(..)
         | At::Nth(..)
         | At::DialogField
@@ -935,6 +966,10 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             (Do::Drag, Some(rect)) => Some(Stop::Box(rect.left_top(), rect.right_bottom())),
             (Do::DragTo(to), Some(rect)) => {
                 let end = if step.done || live.pressed { step.to } else { place(app, ctx, to, Some(rect), &live.params) };
+                // A drag that would end where it starts (a size the thing has already) is not made
+                if end.is_some_and(|end| end.center().distance(rect.center()) < 1.0) {
+                    continue;
+                }
                 Some(end.map_or_else(|| Stop::Missing(name_of(to)), |end| Stop::Drag(vec![rect.center(), end.center()])))
             }
             (Do::Type(_) | Do::Look | Do::Key(..), Some(rect)) => Some(Stop::Hop(rect.center())),
@@ -1020,7 +1055,9 @@ const HOVER: f64 = 0.5;
 /// How long after a click a press at the same spot would still count as its second click, in seconds
 const DOUBLE_CLICK: f64 = 0.45;
 /// How long the pointer rests on another pick (a dialog's button, a way's last click) before it clicks it
-const PICK: f64 = 0.15;
+const PICK: f64 = 0.45;
+/// How long before a resting click its ring starts, so the ring shows on the control before the click closes it
+const RING_LEAD: f64 = 0.25;
 /// How long a key pressed again waits after each press, so each shows
 const REPEAT: f64 = 0.25;
 /// How long the pointer hovers on a place that is already as the command asks, with no click, before it moves on
@@ -1156,7 +1193,13 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             pointer::pause(ctx);
             return true;
         }
-        if ctx.input(|i| i.time) < live.hover_until {
+        let now = ctx.input(|i| i.time);
+        if now < live.hover_until {
+            // The ring starts while what the click closes (a menu, a dialog, a tab's ribbon) still shows under it
+            if matches!(act, Do::Click(_)) && live.rung != Some(i) && now >= live.hover_until - RING_LEAD {
+                pointer::clicked(ctx, at);
+                live.rung = Some(i);
+            }
             pointer::pause(ctx);
             ctx.request_repaint();
             return false;
@@ -1180,7 +1223,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     let given = match act {
         Do::Click(mods) => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|at| {
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
-            pointer::clicked(ctx, at);
+            if live.rung != Some(i) {
+                pointer::clicked(ctx, at);
+            }
             live.clicked_at = Some((at, ctx.input(|i| i.time)));
             live.steps[i].done = true;
             live.hold = true;
@@ -1257,6 +1302,10 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
 /// other corner (or where the pointer is, once its show is over)
 fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2, to: Pos2, ending: bool) -> Option<()> {
     let at = now_at(ctx).0;
+    if !live.pressed && from.distance(to) < 1.0 {
+        live.steps[i].done = true;
+        return Some(());
+    }
     if !live.pressed {
         // A press where a click was just given would make the two one double click: it waits out the double click
         if let Some((spot, when)) = live.clicked_at

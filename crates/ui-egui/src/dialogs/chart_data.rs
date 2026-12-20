@@ -101,6 +101,14 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                 let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 // Every row shows, as the dialog's other rows do; the dialog's body scrolls a long sheet.
                 let out = CellGrid::new(Word::plain("Chart data"), &model, &mut state).headings(false).natural_height(true).show_sheet(ui);
+                // Where each cell is, for the agent pointer, which clicks a cell to type in it
+                #[cfg(not(target_arch = "wasm32"))]
+                for row in 0..model.rows.count() {
+                    for column in 0..model.columns.count() {
+                        let rect = out.geometry.cell_rect(CellAt::new(row, column));
+                        craft::automation::pointer::note(ui.ctx(), ("chart data cell", row, column), rect);
+                    }
+                }
                 if let Some(edit) = out.committed
                     && let Some(cell) = model.cells.get_mut(edit.cell.row as usize).and_then(|row| row.get_mut(edit.cell.column as usize))
                 {

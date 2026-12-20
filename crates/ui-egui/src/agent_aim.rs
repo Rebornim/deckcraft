@@ -22,7 +22,6 @@ use crate::SlideApp;
 /// Commands a person does on the slide itself, with no button: the pointer goes straight to the work
 const DIRECT: &[&str] = &[
     "arrange.nudge",
-    "chart.options",
     "comment.add",
     "edit.delete",
     "edit.deselect",
@@ -53,15 +52,12 @@ const DIRECT: &[&str] = &[
 /// Tells the agent pointer where the command it shows works now: the steps of its way through the window. A command
 /// with none leaves the pointer where it is.
 pub(crate) fn point(app: &SlideApp, ctx: &Context) {
-    aim(ctx, |command, params, ran| {
+    aim(ctx, |_, _, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
         let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), ..Work::default() };
+        // A command with no way through the window: the pointer, which clicked nothing, stays where it is, never going
+        // onto a thing as if it worked on it
         if ran {
-            // A command with no way through the window: the pointer, which clicked nothing, looks at what it changed
-            let unrouted = app.agent_outcomes.last().is_some_and(|last| last.outcome == "NOROUTE" && last.command == command);
-            if unrouted && app.show.is_none() {
-                work.changed = looked_at(app, ctx, command, params).into_iter().collect();
-            }
             return Some(work);
         }
         work.whole = true;
@@ -72,48 +68,6 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
         work.keys = live::keys(app);
         Some(work)
     });
-}
-
-/// What a command with no way through the window changed, for the pointer to look at: the pane it works in, the
-/// slide's thumbnail for slide work, the selected shapes, else the slide
-fn looked_at(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Option<Rect> {
-    let state = app.session.active()?;
-    let group = command.split('.').next().unwrap_or(command);
-    // The pane the command works in, only when that pane is the one open: another pane's items are not its work, and
-    // the pointer must not come to rest on one as if to pick it
-    let own = match group {
-        "comment" => Some("comments"),
-        "animation" => Some("animation"),
-        "selection" => Some("selection"),
-        _ if command == "design.applyIdea" => Some("designer"),
-        _ => None,
-    };
-    let in_pane = own.is_some_and(|own| app.ui.pane.as_deref() == Some(own)) || matches!(group, "view" | "review") && app.ui.pane.is_some();
-    // The part of the pane the window shows: a pane's body may reach far below the window
-    if in_pane && let Some(pane) = noted(ctx, "pane").map(|pane| pane.intersect(ctx.content_rect())).filter(|pane| pane.is_positive()) {
-        return Some(pane);
-    }
-    // A thing inserted: the newest shape of the slide, which is what the command made
-    if group == "insert"
-        && let Some(newest) =
-            state.current_slide().and_then(|slide| slide.shapes.iter().max_by_key(|shape| shape.id.0)).and_then(|newest| shape(app, newest.id))
-    {
-        return Some(newest);
-    }
-    // The shapes the command names, where they are; else the slide it names
-    let named: Vec<Rect> = named(params).into_iter().filter_map(|id| shape(app, id)).collect();
-    if let Some((first, rest)) = named.split_first() {
-        return Some(rest.iter().fold(*first, |all, rect| all.union(*rect)));
-    }
-    if matches!(group, "slide" | "section" | "file" | "show") {
-        let index = ["slide", "index", "from"].iter().find_map(|key| params.get(*key).and_then(Value::as_u64)).map(|at| at as usize);
-        return thumb(app, ctx, index).or_else(|| thumb(app, ctx, None)).or_else(|| app.slide_rect());
-    }
-    let shapes: Vec<Rect> = state.selection.shapes.iter().filter_map(|id| shape(app, *id)).collect();
-    match shapes.split_first() {
-        Some((first, rest)) => Some(rest.iter().fold(*first, |all, rect| all.union(*rect))),
-        None => app.slide_rect(),
-    }
 }
 
 /// A command's way through the ribbon: the ribbon tab (the one that comes with the selection once the shape it works

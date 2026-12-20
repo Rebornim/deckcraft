@@ -44,34 +44,62 @@ pub(crate) mod table {
 
 /// The comment composition form.
 pub(crate) mod comment {
-    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
+    use super::{Context, DialogFields, DialogHost, FieldValue, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
-    /// Opens a multiline comment editor.
-    pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-        form(
-            ctx,
-            "comment",
-            "New Comment",
-            DialogFields::new(),
-            vec![Param::new("text", tl!("Comment"), ParamKind::text("")).multiline(4).hint(tl!("Comment")).full_width()],
-            "Post",
-        )
+    /// Opens a multiline comment editor; one opened from the slide's menu keeps the point it was opened at.
+    pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+        let mut fields = DialogFields::new();
+        let mut rows = vec![Param::new("text", tl!("Comment"), ParamKind::text("")).multiline(4).hint(tl!("Comment")).full_width()];
+        if params.get("x").is_some() && params.get("y").is_some() {
+            fields.set("at", FieldValue::Json(json!([params["x"], params["y"]])));
+            rows.push(Param::custom("at", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false));
+        }
+        form(ctx, "comment", "New Comment", fields, rows, "Post")
     }
 
-    /// Posts nonblank text and shows its comment pane.
+    /// Posts nonblank text, at the point it was opened at if any, and shows its comment pane.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
         let text = result.fields.text("text").unwrap_or_default();
         if !text.trim().is_empty() {
-            app.run("comment.add", json!({"text": text}))?;
+            let mut params = json!({"text": text});
+            if let Some(FieldValue::Json(at)) = result.fields.get("at") {
+                params["x"] = at[0].clone();
+                params["y"] = at[1].clone();
+            }
+            app.run("comment.add", params)?;
             app.ui.pane = Some("comments".into());
         }
         Ok(())
     }
 }
 
+/// The chart title form.
+pub(crate) mod chart_title {
+    use super::{Context, DialogFields, DialogHost, FieldValue, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
+
+    /// Opens the chart's title for editing, carrying the chart.
+    pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+        let title = params.get("title").and_then(Value::as_str).unwrap_or_default();
+        let mut fields = DialogFields::from_pairs([("title", title)]);
+        fields.set("id", FieldValue::Json(params.get("id").cloned().unwrap_or_default()));
+        let rows =
+            vec![Param::new("title", tl!("Title:"), ParamKind::text("")), Param::new("id", "id", ParamKind::int(Some(0), None, 0)).shown(false)];
+        form(ctx, "chartTitle", "Chart Title", fields, rows, "OK")
+    }
+
+    /// Sets the title; an empty one takes the title off.
+    pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
+        let title = result.fields.text("title").unwrap_or_default();
+        let title = if title.trim().is_empty() { Value::Null } else { json!(title) };
+        app.run("chart.options", json!({"title": title, "id": result.fields.get("id")})).map(|_| ())
+    }
+}
+
 /// The outline insertion form.
 pub(crate) mod outline {
-    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
+    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamResult, SlideApp, Value, form, json};
+    use craft::ui::contract::{Bind, Props as _, Sizing};
+    use craft::ui::text::TextField;
 
     /// Opens an outline editor that preserves indentation.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
@@ -87,7 +115,25 @@ pub(crate) mod outline {
                     tl!("Paste or type an outline. Unindented lines become slide titles; tab-indented lines become bullets."),
                 )
                 .full_width(),
-                Param::new("text", tl!("Outline"), ParamKind::text("")).multiline(10).mono().hint(tl!("Outline")).full_width(),
+                // Tab indents the line it is typed on, as the note says, and does not leave the field
+                Param::custom("text", tl!("Outline"), |ui, fields, _| {
+                    let before = fields.text("text").unwrap_or_default().to_owned();
+                    let mut text = before.clone();
+                    let out = TextField::new(tl!("Outline"), Bind::bound(&mut text))
+                        .lines(10)
+                        .open_at_start()
+                        .mono()
+                        .tab_inserts(true)
+                        .placeholder(tl!("Outline"))
+                        .sizing(Sizing::FillWidth)
+                        .show(ui);
+                    if text != before {
+                        fields.set("text", text);
+                    }
+                    out.response
+                })
+                .opens_with("")
+                .full_width(),
             ],
             "Insert",
         )
@@ -113,7 +159,9 @@ fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, 
 fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String> {
     let fields = &result.fields;
     let name = fields.text("name").unwrap_or_default();
-    let (command, params) = if fields.contains("index") {
+    let (command, params) = if fields.contains("slide") {
+        ("slide.rename", json!({"index": fields.get("slide"), "name": name}))
+    } else if fields.contains("index") {
         ("section.rename", json!({"index": fields.get("index"), "name": name}))
     } else if fields.contains("id") {
         ("shape.rename", json!({"id": fields.get("id"), "name": name}))
@@ -148,6 +196,21 @@ pub(crate) mod rename_shape {
     }
 
     /// Renames the shape carried by the answer.
+    pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
+        finish_rename(app, result)
+    }
+}
+
+/// The slide rename form.
+pub(crate) mod rename_slide {
+    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, rename};
+
+    /// Opens a name editor carrying the slide's index.
+    pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+        rename(ctx, params, "renameSlide", "Rename Slide", Some("slide"))
+    }
+
+    /// Renames the slide carried by the answer.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
         finish_rename(app, result)
     }

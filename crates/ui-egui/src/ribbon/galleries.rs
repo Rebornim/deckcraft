@@ -388,6 +388,20 @@ pub fn effects_menu(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
                 let _ = app.run("shape.effects", json!({"glow": r}));
             }
         }
+        // The glow's colour, at the size it has (a shape with none takes the middle one)
+        Menu::submenu_row(ui, tl!("Glow Colors"), |ui, cx| {
+            if let Some(Some(color)) = crate::panels::color_row::color_menu(app, ui, cx, "ribbon.glowColor", None) {
+                let radius = app
+                    .session
+                    .active()
+                    .and_then(|st| {
+                        st.selected_shapes().first().and_then(|shape| shape.effects.as_ref()).and_then(|e| e.glow.as_ref()).map(|g| g.radius)
+                    })
+                    .unwrap_or(8.0);
+                let _ = app.run("shape.effects", json!({"glow": {"color": cref_param(&color), "radius": radius}}));
+                cx.request_close();
+            }
+        });
     });
     Menu::submenu_row(ui, tl!("Soft Edges"), |ui, _| {
         for r in [0.0, 1.0, 2.5, 5.0, 10.0, 25.0] {

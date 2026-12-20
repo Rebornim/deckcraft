@@ -20,7 +20,7 @@ const DATE_LANGS: &[(&str, &str)] = &[
 
 /// Samples `field_text` can compute for `lang`. Named months and AM/PM exist for English only;
 /// other languages keep the numeric date and the 24-hour times.
-pub(super) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
     let now = deckcraft_text::datetime::DateTime::now_local();
     let mut rows = Vec::new();
     for kind in DATE_KINDS {
