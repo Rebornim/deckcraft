@@ -581,11 +581,14 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(key(Key::Escape, "Esc"));
             Plan::doc(out).map(Plan::lenient)
         }
-        // Plain text is what the dialog takes: headings as markdown have no way through it
-        "slide.fromOutline" if only(p, &["text", "markdown"]) && p.get("markdown").and_then(Value::as_bool) != Some(true) => {
+        // The outline typed in the dialog; headings as markdown with its Markdown box ticked
+        "slide.fromOutline" if only(p, &["text", "markdown"]) => {
             let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
             out.extend([click("New Slide options"), item("Slides from Outline…"), Step::click(At::Field("Outline".to_owned(), Find::First))]);
             out.push(typed(text("text")?));
+            if p.get("markdown").and_then(Value::as_bool) == Some(true) {
+                out.push(Step::click(At::Check("Markdown headings".to_owned())));
+            }
             out.push(lowest("Insert"));
             Plan::doc(out).map(Plan::lenient)
         }
@@ -885,7 +888,8 @@ fn show(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click("Custom Show"));
             typed_field(&mut out, At::Field("New show name:".to_owned(), Find::Lowest), p.get("name")?.as_str()?, false);
             typed_field(&mut out, At::Field("Slides (e.g. 1,3,5):".to_owned(), Find::Lowest), &slides.join(","), false);
-            out.extend([lowest("Create"), key(Key::Escape, "Esc")]);
+            // Create closes the dialog: no Esc after it
+            out.push(lowest("Create"));
             Plan::doc(out)
         }
         _ => None,
@@ -1955,13 +1959,24 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         }
     }
     if let Some(width) = p.get("width").and_then(Value::as_f64) {
-        if ![0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
+        if !(0.25..=6.0).contains(&width) {
             return None;
         }
         if !std::mem::take(&mut open) {
             out.push(click("Borders"));
         }
-        out.extend([item("Pen Weight"), item(format!("{width} pt"))]);
+        out.push(item("Pen Weight"));
+        if [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
+            out.push(item(format!("{width} pt")));
+        } else {
+            // Another weight is typed in the box under the list; Enter puts it in and the menus are closed with Esc
+            let at = At::Field("Pen weight".to_owned(), Find::First);
+            out.push(Step::click(at.clone()));
+            out.push(Step::new(at, Do::Triple));
+            out.push(typed(&number(width)));
+            out.push(key(Key::Enter, "Enter"));
+            out.push(Step::new(At::Here, Do::Shut));
+        }
     }
     if let Some(dash) = p.get("dash").and_then(Value::as_str) {
         let rows = [("solid", "Solid"), ("dash", "Dash"), ("sysDot", "Dot"), ("dashDot", "Dash Dot"), ("lgDash", "Long Dash")];
@@ -2318,7 +2333,8 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             in_text_pane(&mut out, p.get("index")?.as_u64()? as usize);
             out.push(ctrl(Key::A, "Ctrl+A"));
             out.push(typed(text("text")?));
-            out.push(key(Key::Tab, "Tab"));
+            // A click off the row puts its text in; Tab there would demote it, Enter add a row
+            out.push(click("Type your text here"));
         }
         "smartArt.fromText" if only(p, &["kind"]) => {
             let kind = text("kind").unwrap_or("list");
@@ -2349,10 +2365,17 @@ fn design(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Pla
                 out.push(Step::click(At::InPane("Apply to All".to_owned(), 0)));
             }
         }
-        // The gallery's style goes on every slide: for one slide it is still picked there, and the window's result checked
+        // A tile clicked goes on every slide; for the selected slide alone, the tile's own menu
         "design.background" if only(p, &["style", "all"]) => {
             out.extend(tab(app, "Design"));
-            out.extend([click("Background Styles"), item(format!("Style {}", p.get("style")?.as_u64()?))]);
+            let tile = format!("Style {}", p.get("style")?.as_u64()?);
+            out.push(click("Background Styles"));
+            if p.get("all").and_then(Value::as_bool) == Some(true) {
+                out.push(item(tile));
+            } else {
+                out.push(Step::context(At::Item(tile)));
+                out.push(item("Apply to Selected Slides"));
+            }
         }
         "design.background" if only(p, &["reset"]) => {
             out.extend(tab(app, "Design"));

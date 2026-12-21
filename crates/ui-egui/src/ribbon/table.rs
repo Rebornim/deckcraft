@@ -17,6 +17,7 @@ use craft::ui::primitives::{ContentPainterCx, DataWidth, IconMark, IconSpec, Pai
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::style::DataColor;
+use craft::ui::text::NumberField;
 use craft::ui::tile_grid::{ColumnRule, TileGrid};
 use deckcraft_model::{ColorRef, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
@@ -154,6 +155,20 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     .map(|width| Entry::new(width, format!("{width} pt")).checked(pen.get("width").and_then(Value::as_f64) == Some(width)))
                     .collect();
                 if let Some(width) = Menu::inline("Pen Weight").values().pick(ui, &entries).picked {
+                    app.table_pen["width"] = json!(width);
+                }
+                // Any other weight, typed
+                Divider::horizontal().show(ui);
+                let typed = NumberField::new(tl!("Pen weight"), Bind::given(pen.get("width").and_then(Value::as_f64).or(Some(1.0))))
+                    .range(0.25..=6.0)
+                    .step(0.25)
+                    .unit("pt")
+                    .show(ui)
+                    .events
+                    .committed()
+                    .copied()
+                    .flatten();
+                if let Some(width) = typed {
                     app.table_pen["width"] = json!(width);
                 }
             });

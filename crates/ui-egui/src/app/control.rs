@@ -92,6 +92,14 @@ impl SlideApp {
         self.agent_outcomes.iter().map(|o| (o.command.clone(), o.outcome, o.why.clone())).collect()
     }
 
+    /// How long each pick (a menu's item, a gallery's tile, a dialog's button, a way's last click) stood under the pointer
+    /// before its click and whether it was still drawn then (`HOLD`), and the longest the pointer stood with nothing given
+    /// to the window in each way (`WAIT`): the command, the step, what, seconds, drawn
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agent_timings(&self) -> Vec<(String, String, &'static str, f64, bool)> {
+        self.agent_timings.iter().map(|t| (t.command.clone(), t.step.clone(), t.what, t.seconds, t.drawn)).collect()
+    }
+
     /// Where the agent's command being done through the window is: its step, and whether the window took its input.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn agent_trace(&self, ctx: &egui::Context) -> String {

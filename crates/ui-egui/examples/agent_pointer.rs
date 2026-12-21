@@ -358,7 +358,8 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("slide.selectRange", json!({"from": 0, "to": 2})),
         ("slide.selectSlides", json!({"indices": [1, 3]})),
         ("slide.delete", json!({"index": 4})),
-        ("slide.fromOutline", json!({"text": "Outline one\n\tA point\nOutline two"})),
+        // As the tester sends it: headings as markdown
+        ("slide.fromOutline", json!({"text": "# Outline A\n- A point\n# Outline B", "markdown": true})),
         // 85-119 text
         ("slide.new", json!({"layout": "titleAndContent", "title": "Text test", "body": "One\nTwo\nThree"})),
         ("text.edit", json!({"id": "$body", "end": true})),
@@ -494,10 +495,11 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("table.split", json!({"id": "$t", "cell": [0, 0]})),
         ("table.selectCells", json!({"id": "$t", "from": [1, 1], "to": [2, 2]})),
         ("table.cellFill", json!({"id": "$t", "color": "#FFF3BF", "cells": [[1, 1]]})),
-        ("table.borders", json!({"id": "$t", "which": "outside", "color": "#333333", "width": 2.25})),
+        // 2 pt, as the tester sends it: no weight of the list
+        ("table.borders", json!({"id": "$t", "which": "outside", "color": "#333333", "width": 2.0})),
         ("table.cellAlign", json!({"id": "$t", "align": "center", "anchor": "middle"})),
         ("table.options", json!({"id": "$t", "bandedRows": false, "firstColumn": true})),
-        ("table.columnWidth", json!({"id": "$t", "col": 0, "width": 120.0})),
+        ("table.columnWidth", json!({"id": "$t", "col": 0, "width": 200.0})),
         ("table.rowHeight", json!({"id": "$t", "row": 0, "height": 40.0})),
         ("table.distributeColumns", json!({"id": "$t"})),
         ("table.distributeRows", json!({"id": "$t"})),
@@ -953,7 +955,11 @@ fn main() {
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false, gap);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
-    let every = if bulk {
+    // Every frame of a part looked at closely: AP_EVERY=1
+    let every_env = std::env::var("AP_EVERY").ok().and_then(|every| every.parse::<usize>().ok()).filter(|every| *every > 0);
+    let every = if let Some(every) = every_env {
+        every
+    } else if bulk {
         1
     } else if dc6 {
         3
@@ -991,6 +997,9 @@ fn main() {
         },
         |reply| {
             if let Some((command, reply)) = reply {
+                if command == "design.applyIdea" {
+                    ideas(&cell.borrow().state().0);
+                }
                 if reply.as_ref().is_err_and(|e| e.contains("timeout")) {
                     timeouts += 1;
                     assert!(timeouts < 3, "{command} and the command before it timed out");
@@ -1058,6 +1067,8 @@ fn main() {
     for kind in ["ROUTED", "NOROUTE", "MISMATCH", "INPUT", "REFUSED", "QUIET", "STOPPED", "RESUMED"] {
         println!("OUTCOME {kind} {} of {}", outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count(), outcomes.len());
     }
+    ideas(&h.state().0);
+    let failed = gate(&h.state().0.agent_timings());
     if shared {
         let count = |kind: &str| outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count();
         let checks = [
@@ -1097,6 +1108,67 @@ fn main() {
             println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
         }
     }
+    // The shared scene's person stops and holds the agent on purpose: its waits are no fault
+    if failed && !shared {
+        std::process::exit(3);
+    }
+}
+
+/// The design ideas each slide offers, as the agent's `design.ideas` would list them
+fn ideas(app: &SlideApp) {
+    let Some(state) = app.session.active() else { return };
+    for index in 0..state.doc.slides.len() {
+        let ideas: Vec<&str> = deckcraft_engine::cmd::ideas::ideas_for(&state.doc, index).iter().map(|(id, _)| *id).collect();
+        println!("IDEAS slide {} of {}: {ideas:?}", index + 1, state.doc.slides.len());
+    }
+}
+
+/// The timing gate: each pick (a menu's item, a gallery's tile, a dialog's button, a way's last click) stood under the
+/// pointer 0.3 s at least before its click and was still drawn then, and no way stood 2 s with nothing given to the
+/// window. Prints each, their spread and the verdict; true when it failed.
+fn gate(timings: &[(String, String, &'static str, f64, bool)]) -> bool {
+    for (command, step, what, seconds, drawn) in timings {
+        println!("{what} {seconds:5.2}s {command} {step:?}{}", if *drawn { "" } else { " GONE" });
+    }
+    let spread = |what: &str, edges: &[f64]| {
+        let mut values: Vec<f64> = timings.iter().filter(|t| t.2 == what).map(|t| t.3).collect();
+        values.sort_by(f64::total_cmp);
+        let mut counts = vec![0; edges.len() + 1];
+        for value in &values {
+            counts[edges.iter().position(|edge| value < edge).unwrap_or(edges.len())] += 1;
+        }
+        let at = |q: f64| values.get(((values.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
+        let buckets: Vec<String> = counts
+            .iter()
+            .enumerate()
+            .map(|(i, n)| match i {
+                0 => format!("<{}:{n}", edges[0]),
+                i if i == edges.len() => format!(">={}:{n}", edges[i - 1]),
+                i => format!("{}-{}:{n}", edges[i - 1], edges[i]),
+            })
+            .collect();
+        println!(
+            "SPREAD {what} n={} min={:.2} p10={:.2} median={:.2} p90={:.2} max={:.2} {}",
+            values.len(),
+            at(0.0),
+            at(0.1),
+            at(0.5),
+            at(0.9),
+            at(1.0),
+            buckets.join(" ")
+        );
+    };
+    spread("HOLD", &[0.1, 0.3, 0.5, 0.8]);
+    spread("WAIT", &[0.5, 1.0, 2.0, 3.0]);
+    let short = timings.iter().filter(|t| t.2 == "HOLD" && t.3 < 0.3).count();
+    let gone = timings.iter().filter(|t| t.2 == "HOLD" && !t.4).count();
+    let long = timings.iter().filter(|t| t.2 == "WAIT" && t.3 >= 2.0).count();
+    let failed = short + gone + long > 0;
+    println!(
+        "GATE {}: {short} picks under 0.3 s, {gone} picks gone before their click, {long} waits of 2 s or more",
+        if failed { "FAIL" } else { "PASS" }
+    );
+    failed
 }
 
 /// Each command whose pointer found nothing to go to (it stayed put instead of going somewhere else), and their count:

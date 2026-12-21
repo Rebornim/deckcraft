@@ -97,7 +97,7 @@ pub(crate) mod chart_title {
 
 /// The outline insertion form.
 pub(crate) mod outline {
-    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamResult, SlideApp, Value, form, json};
+    use super::{Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
     use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
     use craft::ui::text::TextField;
 
@@ -134,6 +134,8 @@ pub(crate) mod outline {
                 })
                 .opens_with("")
                 .full_width(),
+                // Markdown: `#` headings are slides and `-` items their bullets
+                Param::new("markdown", tl!("Markdown headings"), ParamKind::bool(false)),
             ],
             "Insert",
         )
@@ -141,7 +143,11 @@ pub(crate) mod outline {
 
     /// Inserts slides from the accepted outline.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
-        app.run("slide.fromOutline", json!({"text": result.fields.text("text").unwrap_or_default()})).map(|_| ())
+        let mut params = json!({"text": result.fields.text("text").unwrap_or_default()});
+        if result.fields.bool("markdown") == Some(true) {
+            params["markdown"] = json!(true);
+        }
+        app.run("slide.fromOutline", params).map(|_| ())
     }
 }
 

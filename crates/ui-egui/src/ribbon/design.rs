@@ -142,7 +142,7 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     .aspect(12.0 / 7.0)
                     .picture_edge(PictureEdge::Framed)
                     .caption(CaptionPlace::None);
-                if let Some(index) = grid_pick(ui, grid, 12, None, |i| {
+                let (picked, menu) = grid_pick_menu(ui, grid, 12, |i| {
                     let base = theme::to_color32(scheme.get(slots[i % 4]));
                     let shade = match i / 4 {
                         0 => base,
@@ -153,9 +153,21 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     Tile::new(style.clone()).tooltip(style).thumb(ThumbAspect::new(12, 7), move |cx, r| {
                         cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(r, CornerRadius::same(2)), DataColor::new(shade)));
                     })
-                }) {
+                });
+                // A tile clicked goes on every slide; its own menu puts it on the selected slides alone, as PowerPoint's does
+                if let Some(index) = picked {
                     let _ = app.run("design.background", json!({"style": index + 1, "all": true}));
                     cx.request_close();
+                }
+                if let Some((index, opener)) = menu {
+                    Menu::context(crate::i18n::t_flat("Background Style"), &opener).show(ui, |ui, _| {
+                        if MenuItem::new(tl!("Apply to All Slides")).show(ui).ran {
+                            let _ = app.run("design.background", json!({"style": index + 1, "all": true}));
+                        }
+                        if MenuItem::new(tl!("Apply to Selected Slides")).show(ui).ran {
+                            let _ = app.run("design.background", json!({"style": index + 1}));
+                        }
+                    });
                 }
                 if MenuItem::new(tl!("Reset Slide Background")).show(ui).ran {
                     let _ = app.run("design.background", json!({"reset": true}));
@@ -242,6 +254,30 @@ pub(super) fn grid_pick<'a>(
         }
     }
     picked
+}
+
+/// [`grid_pick`] for a gallery whose tiles have their own menu on a right click: the tile clicked, and the tile whose
+/// menu asks to show with the gallery's response it hangs from. A right click picks no tile.
+pub(super) fn grid_pick_menu<'a>(ui: &mut Ui, grid: TileGrid<'a, usize>, count: usize, mut tile: impl FnMut(usize) -> Tile<'a>) -> (Option<usize>, Option<(usize, egui::Response)>) {
+    let keys: Vec<_> = (0..count).collect();
+    let source = keyed(&keys, |i| *i);
+    let output = grid
+        .select(SelectMode::Single)
+        .allow_empty(false)
+        .slow_click_rename(false)
+        .selection(Bind::given(Selection::new(Vec::new(), None, None)))
+        .sizing(Sizing::Content)
+        .show_items(ui, &source, &mut |key, _| tile(*key));
+    let menu = output.response.menu.as_ref().map(|request| request.key).filter(|key| *key < count);
+    let mut picked = None;
+    for event in output.response.events {
+        match event {
+            CollectionEvent::Activate(key) | CollectionEvent::Picked { key, .. } => picked = Some(key),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => picked = keys.last().copied(),
+            _ => {}
+        }
+    }
+    (picked.filter(|_| menu.is_none()), menu.map(|key| (key, output.response.response)))
 }
 
 /// Builds consecutive tile groups with header keys outside the tiles' index range.
