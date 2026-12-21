@@ -1122,7 +1122,8 @@ fn select_one(app: &SlideApp, id: ShapeId) -> Vec<Step> {
 
 /// The menu's submenu opened by its row, then its item, then Esc where the menu stays open
 fn submenu(out: &mut Vec<Step>, opener: &str, row: &str, entry: &str, stays: bool) {
-    out.extend([click(opener), item(row), item(entry)]);
+    // The row is pointed at, as a person does: it opens its submenu, which a click on it would close again
+    out.extend([click(opener), Step::new(At::Item(row.to_owned()), Do::Look), item(entry)]);
     // A menu that stays open after its pick closes with Esc, once for the submenu and once for the menu
     if stays {
         out.extend([key(Key::Escape, "Esc"), key(Key::Escape, "Esc")]);
@@ -1969,13 +1970,14 @@ fn borders(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
         if [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].iter().any(|w| (w - width).abs() < 1e-6) {
             out.push(item(format!("{width} pt")));
         } else {
-            // Another weight is typed in the box under the list; Enter puts it in and the menus are closed with Esc
-            let at = At::Field("Pen weight".to_owned(), Find::First);
+            // Another weight is typed in the box under the list; Enter puts it in and leaves the Borders menu open, so
+            // its next row is picked in it (an Esc to close it could reach the table and let go of its cells)
+            let at = At::Field("Other weight".to_owned(), Find::First);
             out.push(Step::click(at.clone()));
             out.push(Step::new(at, Do::Triple));
             out.push(typed(&number(width)));
             out.push(key(Key::Enter, "Enter"));
-            out.push(Step::new(At::Here, Do::Shut));
+            open = true;
         }
     }
     if let Some(dash) = p.get("dash").and_then(Value::as_str) {

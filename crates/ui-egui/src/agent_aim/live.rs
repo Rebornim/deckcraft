@@ -1100,21 +1100,24 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
         out.extend(stop);
         // Already as asked, last of all: the pointer shows the place, with no click, and moves on off it, so it is not
         // left standing on a control as if to press it
-        // A last click on a small icon whose look is the result (a lock, an eye) moves off it too, so the icon shows
-        let small = |rect: Rect| rect.width() <= SMALL && rect.height() <= SMALL;
-        let small_click = matches!(step.act, Do::Click(_)) && !matches!(step.at, At::Item(_)) && found.or(step.rect).is_some_and(small);
-        if (matches!(step.act, Do::Look) || small_click)
+        if matches!(step.act, Do::Look)
             && at + 1 == count
             && let Some(rect) = found.or(step.rect)
         {
             out.push(Stop::Hop(off(ctx, rect)));
         }
+        // A last click on a Selection pane icon whose look is the result (a lock, an eye) moves off it too, so the icon
+        // shows. Its stop is there from the start, found or not, so the show's stops keep their count
+        let icon = matches!(&step.at, At::InPane(name, _) if ICONS.iter().any(|icon| name.starts_with(icon)) && !name.ends_with(" All"));
+        if matches!(step.act, Do::Click(_)) && icon && at + 1 == count {
+            out.push(found.or(step.rect).map_or_else(|| Stop::Later(name_of(&step.at)), |rect| Stop::Hop(off(ctx, rect))));
+        }
     }
     out
 }
 
-/// The largest an icon is that the pointer moves off once it clicked it last, in points
-const SMALL: f32 = 26.0;
+/// The Selection pane's row icons, by the start of their names, that the pointer moves off once it clicked one last
+const ICONS: [&str; 4] = ["Lock ", "Unlock ", "Hide ", "Show "];
 
 /// A point beside `rect`, clear of it, where the pointer rests once it has shown it: below and to the right, or above
 /// where the window ends below it
@@ -1540,7 +1543,7 @@ fn watch(app: &SlideApp, ctx: &Context, live: &mut Live) {
     let before = live.steps[..i].iter().rev().find_map(|step| step.rect);
     let found = place(app, ctx, &live.steps[i].at, before.or(live.steps[i].rect), &live.params);
     live.drawn = found.is_some();
-    let on = at.zip(found.or(live.steps[i].rect)).is_some_and(|(at, rect)| rect.contains(at));
+    let on = at.zip(found.or(live.steps[i].rect)).is_some_and(|(at, rect)| rect.expand(2.0).contains(at));
     match live.arrived {
         Some((step, _)) if step == i && on => {}
         _ => live.arrived = on.then_some((i, now)),
@@ -1870,7 +1873,8 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
         pointer::pause(ctx);
         return Some(true);
     }
-    // A submenu's row clicked once more opens its submenu again, should the click have closed it
+    // A submenu's row clicked once more opens its submenu again, should the click have closed it; a row only pointed
+    // at whose submenu never opened is clicked
     if item
         && i > 0
         && live.searching == 45
@@ -1879,6 +1883,9 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
         && live.steps[i - 1].rect.is_some_and(|rect| landed(ctx, rect.center()))
     {
         live.reopened = Some(i);
+        if matches!(live.steps[i - 1].act, Do::Look) {
+            live.steps[i - 1].act = Do::Click(Mods::NONE);
+        }
         live.steps[i - 1].done = false;
         live.resting = None;
         pointer::pause(ctx);

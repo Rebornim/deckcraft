@@ -159,7 +159,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
                 // Any other weight, typed
                 Divider::horizontal().show(ui);
-                let typed = NumberField::new(tl!("Pen weight"), Bind::given(pen.get("width").and_then(Value::as_f64).or(Some(1.0))))
+                let typed = NumberField::new(tl!("Other weight"), Bind::given(pen.get("width").and_then(Value::as_f64).or(Some(1.0))))
                     .range(0.25..=6.0)
                     .step(0.25)
                     .unit("pt")
