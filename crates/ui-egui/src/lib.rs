@@ -162,6 +162,9 @@ pub struct SlideApp {
     agent_live: Option<Box<agent_aim::Live>>,
     #[cfg(not(target_arch = "wasm32"))]
     agent_outcomes: Vec<agent_aim::Outcome>,
+    /// How long each pick was shown under the pointer before its click, and each wait of a way ([`agent_aim`])
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_timings: Vec<agent_aim::Timing>,
     /// The person beside the agent in the window: their input sorted, their selection kept, their undo told
     #[cfg(not(target_arch = "wasm32"))]
     agent_shared: agent_aim::Shared,

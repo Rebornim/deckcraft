@@ -150,6 +150,8 @@ impl SlideApp {
             #[cfg(not(target_arch = "wasm32"))]
             agent_outcomes: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
+            agent_timings: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
             agent_shared: Default::default(),
             autosave: None,
             notices,

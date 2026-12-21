@@ -334,6 +334,11 @@ pub(crate) struct Live {
     sought: Option<(usize, f64)>,
     /// Where the pointer was when the last step was tried
     last_at: Option<Pos2>,
+    arrived: Option<(usize, f64)>,
+    drawn: bool,
+    stall: Option<(usize, Option<Pos2>, f64)>,
+    stalled: Option<(usize, f64)>,
+    timings: Vec<Timing>,
 }
 
 impl Live {
@@ -373,6 +378,15 @@ pub struct Outcome {
     pub why: String,
 }
 
+/// A pick's time under the pointer before its click (`HOLD`), or the longest wait of a way (`WAIT`)
+pub struct Timing {
+    pub command: String,
+    pub step: String,
+    pub what: &'static str,
+    pub seconds: f64,
+    pub drawn: bool,
+}
+
 /// Starts, steps and ends the command being done through the window: once a frame, before the pointer is told where
 /// to go
 pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
@@ -380,6 +394,8 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     pointer::act_out_reads(ctx, &["text.find"]);
     if let Some(mut live) = app.agent_live.take() {
         fade_ring(app, ctx, &mut live);
+        watch(app, ctx, &mut live);
+        app.agent_timings.append(&mut live.timings);
         app.agent_live = Some(live);
     }
     // The agent's own drags land on its values: no smart guide or grid moves them, as no key held for that shows
@@ -417,6 +433,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
         pointer::pause(ctx);
     }
     if live.noroute.is_none() && live.hushed.is_none() && step(app, ctx, &mut live) {
+        live.stall = None;
         app.hold_agent_scope();
     }
     app.agent_live = Some(live);
@@ -521,6 +538,11 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         held_end: None,
         sought: None,
         last_at: None,
+        arrived: None,
+        drawn: false,
+        stall: None,
+        stalled: None,
+        timings: Vec::new(),
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -1299,6 +1321,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             if live.rung != Some(i) {
                 pointer::clicked(ctx, at);
             }
+            if rests {
+                picked(ctx, live, i);
+            }
             live.ringing = Some((i, at, ctx.input(|i| i.time)));
             live.clicked_at = Some((at, ctx.input(|i| i.time)));
             hold_before_esc(ctx, live, i);
@@ -1369,6 +1394,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             Some(())
         }
         Do::Look => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|_| {
+            picked(ctx, live, i);
             live.steps[i].done = true;
         }),
         Do::Shut => shut(ctx, &host, live, i).then_some(()),
@@ -1471,6 +1497,41 @@ fn steady(ctx: &Context, live: &mut Live) -> bool {
     let still = now.is_some() && now == live.last_at;
     live.last_at = now;
     still
+}
+
+/// Measures the way once a frame
+fn watch(app: &SlideApp, ctx: &Context, live: &mut Live) {
+    if live.noroute.is_some() || live.hushed.is_some() {
+        return;
+    }
+    let Some(i) = live.steps.iter().position(|step| !step.done) else { return };
+    let now = ctx.input(|input| input.time);
+    let at = now_at(ctx).0;
+    let before = live.steps[..i].iter().rev().find_map(|step| step.rect);
+    let found = place(app, ctx, &live.steps[i].at, before.or(live.steps[i].rect), &live.params);
+    live.drawn = found.is_some();
+    let on = at.zip(found.or(live.steps[i].rect)).is_some_and(|(at, rect)| rect.contains(at));
+    match live.arrived {
+        Some((step, _)) if step == i && on => {}
+        _ => live.arrived = on.then_some((i, now)),
+    }
+    match live.stall {
+        Some((step, was, since)) if step == i && was == at => {
+            let waited = now - since;
+            if live.stalled.is_none_or(|(_, most)| waited > most) {
+                live.stalled = Some((i, waited));
+            }
+        }
+        _ => live.stall = Some((i, at, now)),
+    }
+}
+
+/// A pick clicked: how long it stood under the pointer, and whether it still showed
+fn picked(ctx: &Context, live: &mut Live, i: usize) {
+    let now = ctx.input(|input| input.time);
+    let seconds = live.arrived.filter(|(step, _)| *step == i).map_or(0.0, |(_, since)| now - since);
+    let step = name_of(&live.steps[i].at);
+    live.timings.push(Timing { command: live.command.clone(), step, what: "HOLD", seconds, drawn: live.drawn });
 }
 
 /// Whether the tab step `i` follows was clicked and its ribbon is not shown yet; a few frames at most
@@ -1674,8 +1735,10 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
     if let Some(i) = live.steps.iter().position(|step| !step.done) {
         let gave = rest(ctx, &host, &mut live, i);
         if gave {
+            live.stall = None;
             app.hold_agent_scope();
         }
+        app.agent_timings.append(&mut live.timings);
         app.agent_live = Some(live);
         return;
     }
@@ -1687,6 +1750,11 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
         app.agent_live = Some(live);
         return;
     }
+    if let Some((i, seconds)) = live.stalled.take() {
+        let step = name_of(&live.steps[i].at);
+        app.agent_timings.push(Timing { command: live.command.clone(), step, what: "WAIT", seconds, drawn: true });
+    }
+    app.agent_timings.append(&mut live.timings);
     let reply = if came { routed(app, &live) } else { fall_back(app, ctx, &live) };
     let before = live.expected.as_ref().map(|expected| expected.before.doc.clone());
     let own = app.session.active().map(|state| state.selection.clone());
@@ -1899,6 +1967,10 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
         // stands on it
         Do::Click(mods) => match live.steps[i].rect.and_then(|rect| on_it(ctx, rect, true)) {
             Some(at) => {
+                let last = live.steps.iter().skip(i + 1).all(|step| step.done);
+                if last || matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) {
+                    picked(ctx, live, i);
+                }
                 host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 1, mods, false);
                 pointer::clicked(ctx, at);
                 live.steps[i].done = true;
