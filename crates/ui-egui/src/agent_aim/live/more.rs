@@ -912,16 +912,12 @@ fn swatch(out: &mut Vec<Step>, color: &str) {
     }
 }
 
-/// A text outline's thickness after its colour, from the menu's Weight list
+/// A text outline's thickness, from the menu's Weight list, before its colour
 fn outline_weight(out: &mut Vec<Step>, p: &Value) -> Option<()> {
     let width = p.get("width").and_then(Value::as_f64).unwrap_or(0.75);
     if hex(p).is_some() && width != 0.75 {
         [0.25, 0.5, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0].contains(&width).then_some(())?;
-        // A colour typed in its box (ended with Enter) leaves the menu open: Weight is picked in it
-        if !matches!(out.last().map(|step| &step.act), Some(Do::Key(Key::Enter, ..))) {
-            out.push(click("Text Outline"));
-        }
-        out.extend([item("Weight"), item(format!("{width} pt"))]);
+        out.extend([click("Text Outline"), item("Weight"), item(format!("{width} pt"))]);
     }
     Some(())
 }
@@ -957,8 +953,10 @@ fn format(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         }
         "format.textOutline" if only(p, &["color", "width"]) => {
             out.extend(tab(app, "Shape Format"));
-            colour_menu(&mut out, p, "Text Outline", "No Outline")?;
+            // The thickness first: a colour typed in its box closes the menu a moment after Enter, under the pointer
+            // on its way to Weight
             outline_weight(&mut out, p)?;
+            colour_menu(&mut out, p, "Text Outline", "No Outline")?;
         }
         "format.font" if only(p, &["family"]) => {
             out.extend(home);
