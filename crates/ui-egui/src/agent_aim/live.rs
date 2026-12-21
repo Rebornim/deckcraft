@@ -1371,10 +1371,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         Do::Look => rect.map(|rect| rect.center()).filter(|at| landed(ctx, *at)).map(|_| {
             live.steps[i].done = true;
         }),
-        Do::Shut => {
-            shut(ctx, &host, live, i);
-            Some(())
-        }
+        Do::Shut => shut(ctx, &host, live, i).then_some(()),
     };
     given.is_some()
 }
@@ -1552,24 +1549,25 @@ fn hold_before_esc(ctx: &Context, live: &mut Live, i: usize) {
 }
 
 /// Esc while a menu still shows, a few presses at most, each held a moment so it shows; done once none shows
-fn shut(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) {
+fn shut(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
     // The Esc pressed last is looked at only once the window took it, and a frame later: one too many would go to the
     // slide and let go of the shape
     if !host.injected_idle() || live.quiet > 0 {
         ctx.request_repaint();
-        return;
+        return false;
     }
     let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
     if !open || live.shut >= 4 {
         live.shut = 0;
         live.steps[i].done = true;
-        return;
+        return false;
     }
     host.inject_key(ViewportId::ROOT, Key::Escape, Mods::default(), false);
     live.shut += 1;
     live.hold = true;
     live.quiet = QUIET * 2;
     live.shown_until = ctx.input(|input| input.time) + REPEAT;
+    true
 }
 
 /// Types the next character of a step's text: a new line is Enter
@@ -1923,7 +1921,9 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
         }
         Do::Double => live.failed = Some(format!("the pointer never got to {}", name_of(&live.steps[i].at))),
         Do::Look => live.steps[i].done = true,
-        Do::Shut => shut(ctx, host, live, i),
+        Do::Shut => {
+            shut(ctx, host, live, i);
+        }
     }
     if live.failed.is_some() {
         live.steps.iter_mut().for_each(|step| step.done = true);
