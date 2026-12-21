@@ -1220,7 +1220,9 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize, still: bool) {
     let stop = pointer::stop_now(ctx);
     // Held once the pointer is on the place itself, not as it comes over the place's edge on its way there: held there it
     // would stop short of where the step gives its input, and wait the hold out
-    let own = clicks && stop.is_some_and(|now| now + 1 == stop_after(live, i)) && live.steps[i].rect.is_some_and(|rect| on_it(ctx, rect, still).is_some());
+    let own = clicks
+        && stop.is_some_and(|now| now + 1 == stop_after(live, i))
+        && live.steps[i].rect.is_some_and(|rect| on_it(ctx, rect, still).is_some());
     let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
     if own || ahead {
         let now = ctx.input(|input| input.time);
@@ -1293,6 +1295,17 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     }
     let host = WindowHost::of(ctx);
     let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
+    // A menu already open (one a route before left open) shows the item: its button is not clicked, which would close
+    // it, and the pointer goes on to the item
+    if matches!(act, Do::Click(_))
+        && matches!(live.steps[i].at, At::Named(..))
+        && live.resting != Some(i)
+        && live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_)) && next.rect.is_some_and(|rect| in_popup(ctx, rect.center())))
+        && craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
+    {
+        live.steps[i].done = true;
+        return false;
+    }
     live.on_step = rect.filter(|rect| landed(ctx, rect.center())).map(|_| i);
     if let Some(waits) = search(app, ctx, &host, live, i) {
         return waits;

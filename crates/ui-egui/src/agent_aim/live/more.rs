@@ -2692,17 +2692,14 @@ fn sheet(out: &mut Vec<Step>, chart: &deckcraft_model::chart::Chart, p: &Value) 
         }
     };
     out.push(click("Edit Data"));
-    for _ in rows..want.len() {
-        out.push(lowest("+ Row"));
-    }
-    for _ in want.len()..rows {
-        out.push(lowest("Remove Row"));
-    }
-    for _ in cols..want[0].len() {
-        out.push(lowest("+ Series"));
-    }
-    for _ in want[0].len()..cols {
-        out.push(lowest("Remove Series"));
+    // Rows and series taken in turn: each click moves the buttons as the dialog grows, and the pointer goes to each
+    // button anew, not twice onto a place that moved under it
+    let row_steps: Vec<&str> = (rows..want.len()).map(|_| "+ Row").chain((want.len()..rows).map(|_| "Remove Row")).collect();
+    let series_steps: Vec<&str> =
+        (cols..want[0].len()).map(|_| "+ Series").chain((want[0].len()..cols).map(|_| "Remove Series")).collect();
+    for at in 0..row_steps.len().max(series_steps.len()) {
+        out.extend(row_steps.get(at).map(|name| lowest(*name)));
+        out.extend(series_steps.get(at).map(|name| lowest(*name)));
     }
     for (row, cells) in want.iter().enumerate() {
         for (col, cell) in cells.iter().enumerate() {
