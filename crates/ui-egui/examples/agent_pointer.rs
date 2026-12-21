@@ -977,8 +977,17 @@ fn main() {
     let (replies, since, mut did, mut notices) = (std::cell::Cell::new(0), std::cell::Cell::new(0), Vec::new(), 0);
     // The shared-window scene's answers in order: the result, the error, and the deck's facts as each came
     let mut answers: Vec<(Option<serde_json::Value>, Option<String>, (usize, usize, bool))> = Vec::new();
+    // Every frame of the commands looked at closely, the rest as usual: AP_CLOSE=format.case,table.cellFill
+    let close: Vec<String> = std::env::var("AP_CLOSE")
+        .map(|list| list.split(',').map(|command| format!(" {command} ")).collect())
+        .unwrap_or_default();
     let save = |frame: usize| {
-        if frame.is_multiple_of(every) {
+        let near = !close.is_empty() && {
+            let h = cell.borrow();
+            let now = h.state().0.agent_trace(&h.ctx);
+            close.iter().any(|command| now.contains(command.as_str()))
+        };
+        if near || frame.is_multiple_of(every) {
             let picture = image::DynamicImage::ImageRgba8(cell.borrow_mut().render().unwrap());
             // The tour's frames at half size: thousands of them
             let picture = if tour { picture.resize(960, 505, image::imageops::FilterType::Triangle) } else { picture };
