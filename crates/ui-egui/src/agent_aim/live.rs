@@ -1488,7 +1488,7 @@ fn tab_pending(app: &SlideApp, live: &mut Live, i: usize) -> bool {
 }
 
 /// Frames a tab's ribbon is waited for
-const TAB_WAIT: u32 = 30;
+const TAB_WAIT: u16 = 30;
 
 /// Whether step `i`'s click rests on its place, lit, before it clicks
 fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
