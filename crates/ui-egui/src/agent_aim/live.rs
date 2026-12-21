@@ -344,6 +344,8 @@ pub(crate) struct Live {
     stalled: Option<(usize, f64)>,
     /// What the way measured, handed to the window's list each frame
     timings: Vec<Timing>,
+    /// When the way started (input time)
+    began: f64,
 }
 
 impl Live {
@@ -558,6 +560,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         stall: None,
         stalled: None,
         timings: Vec::new(),
+        began: ctx.input(|input| input.time),
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -1116,6 +1119,8 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
     out
 }
 
+/// How long after a way starts a menu still open counts as open, in seconds: one the start closed is gone by then
+const OPEN_AFTER: f64 = 0.2;
 /// The Selection pane's row icons, by the start of their names, that the pointer moves off once it clicked one last
 const ICONS: [&str; 4] = ["Lock ", "Unlock ", "Hide ", "Show "];
 
@@ -1295,9 +1300,11 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     }
     let host = WindowHost::of(ctx);
     let (act, rect) = (live.steps[i].act.clone(), live.steps[i].rect);
-    // A menu already open (one a route before left open) shows the item: its button is not clicked, which would close
-    // it, and the pointer goes on to the item
+    // A menu still open a moment after the way started (one a route before left open, which closing popups at the
+    // start did not close) shows the item: its button is not clicked, which would close it, and the pointer goes on
+    // to the item
     if matches!(act, Do::Click(_))
+        && ctx.input(|input| input.time) - live.began >= OPEN_AFTER
         && matches!(live.steps[i].at, At::Named(..))
         && live.resting != Some(i)
         && live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_)) && next.rect.is_some_and(|rect| in_popup(ctx, rect.center())))

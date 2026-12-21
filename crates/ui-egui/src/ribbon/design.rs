@@ -154,20 +154,27 @@ pub(crate) fn design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         cx.with_draw(|draw| draw.data_fill(&PaintShape::Rect(r, CornerRadius::same(2)), DataColor::new(shade)));
                     })
                 });
-                // A tile clicked goes on every slide; its own menu puts it on the selected slides alone, as PowerPoint's does
+                // A tile clicked goes on every slide; its own menu puts it on the selected slides alone. Either pick
+                // closes the gallery
                 if let Some(index) = picked {
                     let _ = app.run("design.background", json!({"style": index + 1, "all": true}));
                     cx.request_close();
                 }
                 if let Some((index, opener)) = menu {
+                    let mut ran = false;
                     Menu::context(crate::i18n::t_flat("Background Style"), &opener).show(ui, |ui, _| {
                         if MenuItem::new(tl!("Apply to All Slides")).show(ui).ran {
                             let _ = app.run("design.background", json!({"style": index + 1, "all": true}));
+                            ran = true;
                         }
                         if MenuItem::new(tl!("Apply to Selected Slides")).show(ui).ran {
                             let _ = app.run("design.background", json!({"style": index + 1}));
+                            ran = true;
                         }
                     });
+                    if ran {
+                        cx.request_close();
+                    }
                 }
                 if MenuItem::new(tl!("Reset Slide Background")).show(ui).ran {
                     let _ = app.run("design.background", json!({"reset": true}));

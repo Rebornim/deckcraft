@@ -99,6 +99,21 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                 let mut model = ChartGrid::new(cells, &Env::of(ui));
                 let mut changed = false;
                 let mut state = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                // The buttons above the sheet, so a row or series added (the sheet grows down) does not move them
+                let mut add = None;
+                Row::new().show(ui, |ui, _| {
+                    let buttons = [
+                        (tl!("+ Row"), Add::Row),
+                        (tl!("+ Series"), Add::Series),
+                        (tl!("Remove Row"), Add::LessRows),
+                        (tl!("Remove Series"), Add::LessSeries),
+                    ];
+                    for (label, what) in buttons {
+                        if clicked(&Button::new(Word::plain(label)).show(ui)) {
+                            add = Some(what);
+                        }
+                    }
+                });
                 // Every row shows, as the dialog's other rows do; the dialog's body scrolls a long sheet.
                 let out = CellGrid::new(Word::plain("Chart data"), &model, &mut state).headings(false).natural_height(true).show_sheet(ui);
                 // Where each cell is, for the agent pointer, which clicks a cell to type in it
@@ -115,29 +130,30 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
                     changed |= *cell != edit.text;
                     *cell = edit.text;
                 }
-                Row::new().show(ui, |ui, _| {
-                    if clicked(&Button::new(Word::plain(tl!("+ Row"))).show(ui)) {
+                match add {
+                    Some(Add::Row) => {
                         model.cells.push(vec![String::new(); model.columns.count() as usize]);
                         changed = true;
                     }
-                    if clicked(&Button::new(Word::plain(tl!("+ Series"))).show(ui)) {
+                    Some(Add::Series) => {
                         changed |= !model.cells.is_empty();
                         for row in &mut model.cells {
                             row.push(String::new());
                         }
                     }
                     // The last category or series goes; one of each always stays
-                    if clicked(&Button::new(Word::plain(tl!("Remove Row"))).show(ui)) && model.cells.len() > 2 {
+                    Some(Add::LessRows) if model.cells.len() > 2 => {
                         model.cells.pop();
                         changed = true;
                     }
-                    if clicked(&Button::new(Word::plain(tl!("Remove Series"))).show(ui)) && model.cells.first().is_some_and(|row| row.len() > 2) {
+                    Some(Add::LessSeries) if model.cells.first().is_some_and(|row| row.len() > 2) => {
                         for row in &mut model.cells {
                             row.pop();
                         }
                         changed = true;
                     }
-                });
+                    _ => {}
+                }
                 if changed {
                     fields.set("grid", FieldValue::Json(json!(model.cells)));
                 }
@@ -145,6 +161,8 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
             .output
     })
     .full_width();
+    // Its top stays where it opened as the sheet grows, so the buttons above the sheet stay put
+    let top = egui::pos2(ctx.content_rect().center().x, ctx.content_rect().top() + 120.0);
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "chartData", fields, move |fields| {
         let rows = vec![
@@ -153,10 +171,20 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &Value) 
             grid.clone(),
         ];
         ParamDialog::new("chartData", Word::plain(tl!("Chart Data")), rows)
+            .shaped(move |dialog| dialog.first_place(top, egui::Align2::CENTER_TOP))
             .values(Bind::bound(fields))
             .layout(ParamLayout::Document)
             .caption_column(true)
     })
+}
+
+/// A button above the sheet: what it adds or takes away
+#[derive(Clone, Copy)]
+enum Add {
+    Row,
+    Series,
+    LessRows,
+    LessSeries,
 }
 
 /// Applies the confirmed sheet to its chart, returning any command refusal to the held form.

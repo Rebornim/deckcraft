@@ -2698,8 +2698,8 @@ fn sheet(out: &mut Vec<Step>, chart: &deckcraft_model::chart::Chart, p: &Value) 
     let series_steps: Vec<&str> =
         (cols..want[0].len()).map(|_| "+ Series").chain((want[0].len()..cols).map(|_| "Remove Series")).collect();
     for at in 0..row_steps.len().max(series_steps.len()) {
-        out.extend(row_steps.get(at).map(|name| lowest(*name)));
-        out.extend(series_steps.get(at).map(|name| lowest(*name)));
+        out.extend(row_steps.get(at).copied().map(lowest));
+        out.extend(series_steps.get(at).copied().map(lowest));
     }
     for (row, cells) in want.iter().enumerate() {
         for (col, cell) in cells.iter().enumerate() {
