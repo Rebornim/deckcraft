@@ -1552,7 +1552,13 @@ fn hold_before_esc(ctx: &Context, live: &mut Live, i: usize) {
 fn shut(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
     // The Esc pressed last is looked at only once the window took it, and a frame later: one too many would go to the
     // slide and let go of the shape
-    if !host.injected_idle() || live.quiet > 0 {
+    // Counted down here too: once the show is over its frames are not counted elsewhere
+    if live.quiet > 0 {
+        live.quiet -= 1;
+        ctx.request_repaint();
+        return false;
+    }
+    if !host.injected_idle() {
         ctx.request_repaint();
         return false;
     }
