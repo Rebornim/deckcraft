@@ -362,7 +362,7 @@ pub(crate) fn trace(app: &SlideApp, ctx: &Context) -> String {
     let next = live.steps.iter().position(|step| !step.done);
     let step = next.and_then(|i| live.steps.get(i));
     format!(
-        "idle={idle} {} step {next:?} of {} {:?} {:?} at {:?} pressed={} typed={} answering={} noroute={:?} failed={:?}",
+        "idle={idle} {} step {next:?} of {} {:?} {:?} at {:?} pressed={} typed={} answering={} noroute={:?} failed={:?} stop={:?}",
         live.command,
         live.steps.len(),
         step.map(|step| &step.at),
@@ -373,6 +373,7 @@ pub(crate) fn trace(app: &SlideApp, ctx: &Context) -> String {
         live.request.is_some(),
         live.noroute,
         live.failed,
+        pointer::stop_now(ctx),
     )
 }
 
