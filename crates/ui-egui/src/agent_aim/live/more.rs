@@ -90,12 +90,13 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
     match command {
         "slide.new" => has("title") || has("body"),
         "slide.layout" => has("index"),
-        "insert.textBox" => has("rect"),
+        "insert.textBox" => true,
         "text.edit" => has("cell") || has("notes"),
         "transition.set" => has("option") || has("duration"),
         "edit.select" | "shape.fill" | "shape.line" | "table.borders" => true,
         "arrange.align" | "arrange.distribute" => has("to"),
-        "format.columns" => has("count") && params.get("spacing").and_then(Value::as_f64) != Some(18.0),
+        "format.columns" => has("count"),
+        "design.slideSize" => has("scale"),
         _ => false,
     }
 }
@@ -907,6 +908,62 @@ fn colour_menu(out: &mut Vec<Step>, p: &Value, opener: &str, none: &str) -> Opti
     Some(())
 }
 
+/// A two-stop linear gradient set in the Format pane's gradient editor: Shape Fill's Gradient…, Gradient fill, each
+/// stop double-clicked and its colour typed in the menu that opens, then the angle typed
+fn gradient(app: &SlideApp, out: &mut Vec<Step>, p: &Value) -> Option<()> {
+    use deckcraft_model::Fill;
+    use deckcraft_model::style::GradientShape;
+    let g = p.get("gradient")?;
+    if g.as_object()?.keys().any(|key| key != "stops" && key != "angle") {
+        return None;
+    }
+    let stops = g.get("stops")?.as_array()?;
+    let mut colours = Vec::new();
+    for (at, stop) in stops.iter().enumerate() {
+        let pos = stop.get(0)?.as_f64()?;
+        let colour = hex(&json!({"color": stop.get(1)?.as_str()?}))?;
+        // The editor's new gradient has its two stops at the ends: only their colours are set here
+        if stops.len() != 2 || (pos - at as f64).abs() > 1e-6 {
+            return None;
+        }
+        colours.push(colour);
+    }
+    let angle = g.get("angle").and_then(Value::as_f64).unwrap_or(90.0);
+    let id = one_shape(app, p)?;
+    let shape = app.session.active()?.shape(id)?.clone();
+    let rgb = |c: &deckcraft_model::ColorRef| match &c.base {
+        deckcraft_model::ColorBase::Rgb { rgb } if c.mods.is_empty() => Some(format!("{:02X}{:02X}{:02X}", rgb.r, rgb.g, rgb.b)),
+        _ => None,
+    };
+    // A gradient it has already keeps its stops and angle where they are; another fill becomes the editor's new one
+    let (now, now_angle): (Vec<Option<String>>, f64) = match &shape.fill {
+        Some(Fill::Gradient(now)) if now.stops.len() == 2 => {
+            let GradientShape::Linear { angle, .. } = &now.shape else { return None };
+            (now.stops.iter().map(|stop| rgb(&stop.color)).collect(), *angle)
+        }
+        Some(Fill::Gradient(_)) => return None,
+        _ => (vec![None, None], 90.0),
+    };
+    if !(app.ui.pane.as_deref() == Some("format") && app.ui.format_tab == "fill") {
+        out.extend(home_unless(app, &["Shape Format"]));
+        out.extend([click("Shape Fill options"), item("Gradient…")]);
+    }
+    if !matches!(shape.fill, Some(Fill::Gradient(_))) {
+        out.push(Step::click(At::InPane("Gradient fill".to_owned(), 0)));
+    }
+    for (at, colour) in colours.iter().enumerate() {
+        if now.get(at).cloned().flatten().as_ref() == Some(colour) {
+            continue;
+        }
+        out.push(Step::new(At::Named(format!("Color stop {} of 2", at + 1), Find::First), Do::Double));
+        hex_field(out, colour);
+    }
+    if (angle - now_angle).abs() > 0.5 {
+        number_field(out, "Angle", &number(angle));
+    }
+    Some(())
+}
+
 /// A colour in an open colour menu: its standard swatch, else its hex typed
 fn swatch(out: &mut Vec<Step>, color: &str) {
     let standard = craft::drawingml::color::STANDARD_COLORS.iter().find(|(rgba, _)| format!("{:02X}{:02X}{:02X}", rgba.r, rgba.g, rgba.b) == color);
@@ -1145,6 +1202,7 @@ fn shapes(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.extend(home_unless(app, &["Shape Format"]));
             colour_menu(&mut out, p, "Shape Fill options", "No Fill")?;
         }
+        "shape.fill" if only(p, &["gradient"]) => gradient(app, &mut out, p)?,
         "shape.line" if only(p, &["color", "none", "width", "dash"]) => line(app, &mut out, p)?,
         "shape.effects" => effects(app, &mut out, p)?,
         // To the back or the front of the slide's order: the Arrange menu's ends
@@ -1546,8 +1604,9 @@ fn by_hand(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         out.push(Step::drag(At::Shape(id), At::MovedTo(id, nx, ny)));
     }
     if sized {
-        if x.rot.abs() > 0.01 || turned {
-            // A turned shape keeps its centre as it is sized: the Size boxes do it
+        // Bounds given as numbers are typed in the Size boxes, where their values show; a turned shape keeps its centre
+        // as it is sized, which the Size boxes do too
+        if x.rot.abs() > 0.01 || turned || command == "shape.setBounds" {
             out.extend(select_one(app, id).into_iter().filter(|step| matches!(step.at, At::Shape(_))));
             out.extend(tab(app, "Shape Format"));
             for (value, now, field_name) in [(h, x.h, "Height"), (w, x.w, "Width")] {
@@ -1657,7 +1716,18 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let mut out: Vec<Step> = tab(app, "Insert").into_iter().collect();
     match command {
         "insert.textBox" if only(p, &["rect", "text"]) => {
+            // Text Box arms the drawing of a box, which is dragged out on the slide where the command puts it (the
+            // slide's middle when it names no place), and typed in once it has the caret
+            let size = app.session.active()?.doc.slide_size;
+            let at = |i: usize| p.get("rect").and_then(|rect| rect.get(i)).and_then(Value::as_f64);
+            let (w, h) = (at(2).unwrap_or(216.0), at(3).unwrap_or(36.0));
+            let (x, y) = (at(0).unwrap_or((size.width - w) / 2.0), at(1).unwrap_or((size.height - h) / 2.0));
+            // A box with no width grows with its text from a click: not drawn here
+            if w < 1.0 {
+                return None;
+            }
             out.push(click("Text Box"));
+            out.push(Step::drag(At::SlidePoint(x, y), At::SlidePoint(x + w, y + h)));
             if let Some(value) = text("text").filter(|value| !value.is_empty()) {
                 out.push(typed(value));
             }
@@ -2279,16 +2349,16 @@ fn diagram(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     };
     match command {
         // A node with its text after the last one: the text pane's + Add on the last row, the text typed in the row it
-        // adds, and a click on the diagram on the slide, which ends the typing and keeps the text without touching a row
+        // adds, and the row letting go of the keyboard, which keeps the text
         "smartArt.addNode" if only(p, &["text"]) && text("text").is_some_and(|text| !text.is_empty()) => {
-            let (gid, d) = graphic?;
+            let (_, d) = graphic?;
             let last = d.nodes.len().checked_sub(1)?;
             if d.nodes[last].level != 0 {
                 return None;
             }
             out.extend(tab(app, "Diagram Design"));
             in_text_pane(&mut out, last);
-            out.extend([lowest("+ Add"), typed(text("text")?), Step::click(At::Shape(gid))]);
+            out.extend([lowest("+ Add"), typed(text("text")?), Step::new(At::Here, Do::Blur)]);
         }
         "smartArt.addNode" if only(p, &["position"]) => {
             graphic?;
@@ -2438,6 +2508,23 @@ fn design(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Pla
             open_pane(app, &mut out, "designer")?;
             out.push(Step::click(At::InPane(shown, 0)));
             return Plan::doc(out).map(Plan::lenient);
+        }
+        // How the content is scaled is chosen in Page Setup, where the choice shows: its size picked, Maximize ticked or
+        // left as it is (ensure fit), then OK
+        "design.slideSize" if only(p, &["preset", "scale"]) && p.get("scale").is_some() => {
+            let rows = [("standard", "Standard (4:3)"), ("widescreen", "Widescreen (16:9)")];
+            let shown = rows.iter().find(|(id, _)| Some(*id) == text("preset"))?.1;
+            let maximize = match text("scale")? {
+                "maximize" => true,
+                "ensureFit" => false,
+                _ => return None,
+            };
+            out.extend(tab(app, "Design"));
+            out.extend([click("Slide Size"), item("Page Setup…")]);
+            out.extend([Step::click(At::Choice("Slides sized for:".to_owned())), item(shown)]);
+            let check = At::Check("Maximize content (else ensure fit)".to_owned());
+            out.push(if maximize { Step::click(check) } else { Step::new(check, Do::Look) });
+            out.push(lowest("OK"));
         }
         "design.slideSize" if only(p, &["preset"]) => {
             let rows = [("standard", "Standard (4:3)"), ("widescreen", "Widescreen (16:9)")];

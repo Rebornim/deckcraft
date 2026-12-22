@@ -35,8 +35,6 @@ enum Kind {
     FontDialog,
     /// The Shapes gallery's shape, then its box dragged on the slide, then its text typed
     Shape,
-    /// Text Box, its box dragged, its text typed
-    TextBox,
     /// Typed at the caret
     Type,
     /// The ribbon tab
@@ -100,7 +98,6 @@ const ROUTES: &[(&str, Kind)] = &[
     ("format.textShadow", Kind::Ribbon),
     ("format.textWarp", Kind::Ribbon),
     ("format.underline", Kind::Ribbon),
-    ("insert.textBox", Kind::TextBox),
     ("shape.change", Kind::Ribbon),
     ("shape.fill", Kind::Colour("Shape Fill options")),
     ("shape.flip", Kind::Ribbon),
@@ -214,6 +211,8 @@ enum Do {
     Look,
     /// Esc, pressed again while a menu the way opened still shows, each press showing, until none does
     Shut,
+    /// The field typed in gives up the keyboard, as a click elsewhere would make it, and keeps its text: no click shows
+    Blur,
 }
 
 #[derive(Clone, Debug)]
@@ -324,8 +323,13 @@ pub(crate) struct Live {
     reopened: Option<usize>,
     /// When the next character may be typed (input time, seconds)
     next_char: f64,
-    /// The step just clicked, where and when, while its ring shows: the ring goes once what it clicked is gone
-    ringing: Option<(usize, Pos2, f64)>,
+    /// The step just clicked, where and when, while its ring shows: the ring goes once what it clicked is gone. And
+    /// whether it was in a menu or dialog
+    ringing: Option<(usize, Pos2, f64, bool)>,
+    /// The window's pointer was moved aside once the way was done
+    parked: bool,
+    /// The slide the editor showed when the way started: a slide show the way ends gives it back
+    slide_before: Option<usize>,
     /// The key step whose key shows beside the pointer before it is pressed, and since when
     key_shown: Option<(usize, f64)>,
     /// The drag held at its end a moment before it is let go
@@ -420,6 +424,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     if fresh && let Some((id, command, params)) = acting {
         // A command refused for the agent (its undo over the person's change, its Delete of nothing of its own) has no
         // show: it is answered with why
+        app.agent_after = None;
         let refused = shared::refusal(app, &command, &params);
         let mut live = start(app, ctx, id, command, params);
         if let Some(why) = refused {
@@ -452,29 +457,43 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
 /// A click's ring shows only while what it clicked does: once that is gone (a menu closed, the ribbon changed, a view
 /// ended) the ring goes, and the window's pointer leaves the control that came under it, whose tooltip would open
 fn fade_ring(app: &SlideApp, ctx: &Context, live: &mut Live) {
-    let Some((i, at, when)) = live.ringing else { return };
+    let Some((i, at, when, popup)) = live.ringing else { return };
     let shown = ctx.input(|input| input.time) - when;
+    let gone = !clicked_shows(app, ctx, live, i, at);
+    // The last click's control is gone: the window's pointer leaves what came under it at once, before the answer.
+    // Mid-way it stays, as the next step moves it
+    if gone {
+        park_aside(app, ctx, live);
+    }
     if shown > RING_SHOWN || live.pressed {
         live.ringing = None;
         return;
     }
     // A click that changes its own control (a lock, an eye) has its ring seen a moment all the same; one in a menu or
-    // dialog goes with it at once
-    if shown < RING_LEAST && !in_popup(ctx, at) {
-        return;
-    }
-    let Some(step) = live.steps.get(i) else { return };
-    let before = i.checked_sub(1).and_then(|b| live.steps[b].rect);
-    if place(app, ctx, &step.at, before, &live.params).is_some_and(|rect| rect.expand(12.0).contains(at)) {
+    // dialog goes with it at once, never left over what shows under the menu once it closed
+    if !gone || (shown < RING_LEAST && !popup && !in_popup(ctx, at)) {
         return;
     }
     live.ringing = None;
     pointer::unring(ctx);
-    // The last click's control is gone: the window's pointer leaves what came under it. Mid-way it stays, as the next
-    // step moves it
-    let done = live.steps.iter().all(|step| step.done);
-    if done && let Some(aside) = app.canvas_rect().map(|canvas| canvas.left_top() + Vec2::splat(6.0)) {
+}
+
+/// Whether the control step `i` clicked at `at` still shows there
+fn clicked_shows(app: &SlideApp, ctx: &Context, live: &Live, i: usize, at: Pos2) -> bool {
+    let Some(step) = live.steps.get(i) else { return false };
+    let before = i.checked_sub(1).and_then(|b| live.steps[b].rect);
+    place(app, ctx, &step.at, before, &live.params).is_some_and(|rect| rect.expand(12.0).contains(at))
+}
+
+/// Once every step is done, the window's pointer goes to the canvas's corner, once: the control its last click left
+/// it over (a menu's pick, a ribbon that changed) would open its tooltip under it
+fn park_aside(app: &SlideApp, ctx: &Context, live: &mut Live) {
+    if live.parked || !live.steps.iter().all(|step| step.done) {
+        return;
+    }
+    if let Some(aside) = app.canvas_rect().map(|canvas| canvas.left_top() + Vec2::splat(6.0)) {
         WindowHost::of(ctx).inject_move(ViewportId::ROOT, aside, Mods::default(), 0.0);
+        live.parked = true;
     }
 }
 
@@ -552,6 +571,8 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         reopened: None,
         next_char: 0.0,
         ringing: None,
+        parked: false,
+        slide_before: app.session.active().map(|state| state.selection.slide),
         key_shown: None,
         held_end: None,
         sought: None,
@@ -586,7 +607,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         // The dialog's OK sends every field it shows
         let chain = match &opened {
             Some(opened) => vec![("format.fontDialog".to_owned(), merged(opened, &live.params))],
-            None => person_does(kind, &live.command, &live.params),
+            None => vec![(live.command.clone(), live.params.clone())],
         };
         match dry_run(app, &chain) {
             Ok(expected) => live.expected = Some(expected),
@@ -623,18 +644,6 @@ fn pin_made(live: &mut Live) {
         {
             **to = At::Made(made, spot);
         }
-    }
-}
-
-/// The commands the window runs as a person does the command: a text box made empty, typed in, and left, as Text
-/// Box does it; any other command as it is
-fn person_does(kind: Kind, command: &str, params: &Value) -> Vec<(String, Value)> {
-    let text = params.get("text").and_then(Value::as_str).filter(|text| !text.is_empty());
-    match (kind, text) {
-        (Kind::TextBox, Some(text)) => {
-            vec![(command.to_owned(), json!({})), ("text.insert".to_owned(), json!({"text": text})), ("text.exit".to_owned(), json!({}))]
-        }
-        _ => vec![(command.to_owned(), params.clone())],
     }
 }
 
@@ -724,7 +733,7 @@ fn steps(app: &SlideApp, ctx: &Context, kind: Kind, command: &str, params: &Valu
         Kind::Colour(opener) => colour(app, command, params, opener),
         Kind::FontSize => font_size(app, params),
         Kind::FontDialog => font_dialog(app, params, opened?),
-        Kind::Shape | Kind::TextBox => new_thing(app, kind, params),
+        Kind::Shape => new_shape(app, params),
         Kind::Type => typing(app, params),
         Kind::Thumb => {
             let index = params.get("index").and_then(Value::as_u64)? as usize;
@@ -941,45 +950,28 @@ fn font_dialog(app: &SlideApp, params: &Value, opened: &Value) -> Option<Vec<Ste
     Some(out)
 }
 
-/// A shape or a text box: its button (and gallery item), its box dragged out, its text typed, Esc
-fn new_thing(app: &SlideApp, kind: Kind, params: &Value) -> Option<Vec<Step>> {
+/// A shape: its gallery item, its box dragged out, its text typed, Esc
+fn new_shape(app: &SlideApp, params: &Value) -> Option<Vec<Step>> {
     if !only(params, &["preset", "rect", "text"]) {
         return None;
     }
-    // A shape's box is dragged out; Text Box puts its box in the slide's middle, ready to type in, so a text box goes
-    // through the window only where the command lets it land there
-    let shape = kind == Kind::Shape;
-    if shape {
-        new_box(app, params)?;
-    } else if params.get("rect").is_some() {
-        return None;
-    }
+    new_box(app, params)?;
     let mut out = Vec::new();
     if app.ui.tab != "Insert" {
         out.push(Step::click(At::Tab("Insert")));
     }
-    if shape {
-        let item = preset(params.get("preset")?.as_str()?)?;
-        out.push(Step::click(At::Named("Shapes".to_owned(), Find::First)));
-        out.push(Step::click(At::Item(item.to_owned())));
-    } else {
-        out.push(Step::click(At::Named("Text Box".to_owned(), Find::First)));
-    }
-    if shape {
-        out.push(Step::new(At::NewBox, Do::Drag));
-    }
+    let item = preset(params.get("preset")?.as_str()?)?;
+    out.push(Step::click(At::Named("Shapes".to_owned(), Find::First)));
+    out.push(Step::click(At::Item(item.to_owned())));
+    out.push(Step::new(At::NewBox, Do::Drag));
     if let Some(text) = params.get("text").and_then(Value::as_str).filter(|text| !text.is_empty()) {
-        // A drawn shape takes its text once it is double-clicked; a text box has the caret already
-        if shape {
-            out.push(Step::new(At::Sel(more::Spot::Centre), Do::Double));
-        }
+        // A drawn shape takes its text once it is double-clicked
+        out.push(Step::new(At::Sel(more::Spot::Centre), Do::Double));
         out.push(Step::new(At::Here, Do::Type(text.to_owned())));
         // A shape's text is centred, as the command puts it: all of it selected, then Center
-        if shape {
-            let ctrl = Mods { cmd: true, ..Mods::default() };
-            out.push(Step::key(Key::A, ctrl, "Ctrl+A"));
-            out.push(Step::key(Key::E, ctrl, "Ctrl+E"));
-        }
+        let ctrl = Mods { cmd: true, ..Mods::default() };
+        out.push(Step::key(Key::A, ctrl, "Ctrl+A"));
+        out.push(Step::key(Key::E, ctrl, "Ctrl+E"));
         out.push(Step::key(Key::Escape, Mods::default(), "Esc"));
     }
     Some(out)
@@ -1200,7 +1192,9 @@ const SEEK: f64 = 3.0;
 /// The least time between two typed characters, in seconds
 const TYPE_PACE: f64 = 0.03;
 /// How long a short value just typed is held in its field before the next step, in seconds of real time
-const SHOWN: f64 = 0.4;
+const SHOWN: f64 = 0.5;
+/// The longest a frame counts towards a rest or a hold, in seconds: a slower one counts only this much
+const SLOW_FRAME: f64 = 0.05;
 /// Frames the pointer rests on a drag's start once pressed
 const PRESS: u8 = 6;
 
@@ -1279,6 +1273,17 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         before = step.rect.or(before);
     }
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
+    // A frame the window took long to draw showed nothing new for that while: a pick's rest and a typed value's hold
+    // count only a frame's worth of it, so what they show is seen as long on a slow window as on a quick one
+    let (now, slow) = ctx.input(|input| (input.time, (f64::from(input.unstable_dt) - SLOW_FRAME).max(0.0)));
+    if slow > 0.0 {
+        if now < live.hover_until {
+            live.hover_until += slow;
+        }
+        if now < live.shown_until {
+            live.shown_until += slow;
+        }
+    }
     let still = steady(ctx, live);
     hold_for(ctx, live, i, still);
     // The window takes a click or a key in the frames after it: what it opens shows, a text box takes the caret
@@ -1369,7 +1374,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             if rests {
                 picked(ctx, live, i);
             }
-            live.ringing = Some((i, at, ctx.input(|i| i.time)));
+            live.ringing = Some((i, at, ctx.input(|i| i.time), in_popup(ctx, at)));
             live.clicked_at = Some((at, ctx.input(|i| i.time)));
             hold_before_esc(ctx, live, i);
             live.steps[i].done = true;
@@ -1396,6 +1401,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             _ => None,
         },
         Do::Double => rect.and_then(|rect| on_it(ctx, rect, still)).map(|at| {
+            if rests {
+                picked(ctx, live, i);
+            }
             host.inject_click(ViewportId::ROOT, at, PointerButton::Primary, 2, Mods::default(), false);
             pointer::clicked_times(ctx, at, 2);
             live.clicked_at = Some((at, ctx.input(|i| i.time)));
@@ -1443,6 +1451,10 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             live.steps[i].done = true;
         }),
         Do::Shut => shut(ctx, &host, live, i).then_some(()),
+        Do::Blur => {
+            blur(ctx, live, i);
+            Some(())
+        }
     };
     given.is_some()
 }
@@ -1618,7 +1630,10 @@ fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
     let held = matches!(live.steps[i].act, Do::Click(mods) if mods.shift || mods.cmd || mods.ctrl);
     // A click in a slide show or reading view ends or changes what fills the window: it rests too, so the control shows
     // lit before it goes
+    // A double click that ends the way (the ribbon folded by its tab) rests on its place too, so its rings come with
+    // what it changes, not before the pointer is seen there
     matches!(live.steps[i].act, Do::Look)
+        || (matches!(live.steps[i].act, Do::Double | Do::Triple) && last)
         || held
         || matches!(live.steps[i].act, Do::Click(_))
             && (matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) || last || (open && !leads_on) || app.show.is_some())
@@ -1687,6 +1702,15 @@ fn shut(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
     live.quiet = QUIET * 2;
     live.shown_until = ctx.input(|input| input.time) + REPEAT;
     true
+}
+
+/// The focused field lets go of the keyboard, which keeps what was typed in it
+fn blur(ctx: &Context, live: &mut Live, i: usize) {
+    if let Some(focused) = ctx.memory(|memory| memory.focused()) {
+        ctx.memory_mut(|memory| memory.surrender_focus(focused));
+    }
+    live.steps[i].done = true;
+    live.quiet = QUIET;
 }
 
 /// Types the next character of a step's text: a new line is Enter
@@ -1769,6 +1793,27 @@ fn note(app: &mut SlideApp, command: &str, outcome: &'static str, why: &str) {
     app.agent_outcomes.push(Outcome { command: command.to_owned(), outcome, why: why.to_owned() });
 }
 
+/// Where the pointer goes once the way is answered: a way whose last click was a pick in a menu, list or gallery that
+/// lay over the slide or its thumbnails leaves the pointer there, as if on what shows there once the menu closed; it
+/// goes to what the command worked on, or the slide's middle. A way on a thumbnail (its own menu) stays.
+fn after_pick(app: &SlideApp, ctx: &Context, live: &Live) -> Option<Pos2> {
+    let last = live.steps.last()?;
+    if !matches!(last.act, Do::Click(_)) || !matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) {
+        return None;
+    }
+    if live.steps.iter().any(|step| matches!(step.at, At::Thumb(_) | At::ThumbHalf(..))) {
+        return None;
+    }
+    let at = last.rect?.center();
+    let thumbs = pointer::noted(ctx, "thumbs").is_some_and(|list| list.contains(at));
+    let slide = app.canvas_rect().is_some_and(|canvas| canvas.contains(at));
+    if !(thumbs || slide) {
+        return None;
+    }
+    let on = place(app, ctx, &At::Sel(more::Spot::Centre), None, &live.params).map(|rect| rect.center());
+    on.or_else(|| app.slide_rect().map(|rect| rect.center()))
+}
+
 /// How long the pointer's show waits on a step the window has not taken yet, in seconds
 const HELD_AT_MOST: f64 = 3.0;
 
@@ -1794,6 +1839,18 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
         app.agent_live = Some(live);
         return;
     }
+    // The last click's control is gone by the answer: the window's pointer leaves what came under it first
+    let last = live.steps.iter().rposition(|step| matches!(step.act, Do::Click(_) | Do::Double | Do::Context));
+    if !live.parked
+        && live.failed.is_none()
+        && let Some(i) = last
+        && let Some(at) = live.steps[i].rect.map(|rect| rect.center())
+        && !clicked_shows(app, ctx, &live, i, at)
+    {
+        park_aside(app, ctx, &mut live);
+        app.agent_live = Some(live);
+        return;
+    }
     let now = ctx.input(|input| input.time);
     let since = *live.finished_at.get_or_insert(now);
     let came = live.failed.is_none() && comes_to(app, &live);
@@ -1807,6 +1864,9 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
         app.agent_timings.push(Timing { command: live.command.clone(), step, what: "WAIT", seconds, drawn: true });
     }
     app.agent_timings.append(&mut live.timings);
+    if came {
+        app.agent_after = after_pick(app, ctx, &live);
+    }
     let reply = if came { routed(app, &live) } else { fall_back(app, ctx, &live) };
     let before = live.expected.as_ref().map(|expected| expected.before.doc.clone());
     let own = app.session.active().map(|state| state.selection.clone());
@@ -2058,6 +2118,7 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
         Do::Shut => {
             shut(ctx, host, live, i);
         }
+        Do::Blur => blur(ctx, live, i),
     }
     if live.failed.is_some() {
         live.steps.iter_mut().for_each(|step| step.done = true);
@@ -2181,6 +2242,13 @@ fn first_difference(a: &Value, b: &Value, path: String) -> String {
 /// The window did it: the command's own values replace a drag's hair-off ones, and the agent gets the command's answer
 fn routed(app: &mut SlideApp, live: &Live) -> Reply {
     note(app, &live.command, "ROUTED", "done through the window");
+    // The show's Esc leaves the editor on the slide the show was on; the command keeps the one it was on
+    if live.command == "show.end"
+        && let Some(slide) = live.slide_before
+        && app.session.active().is_some_and(|state| state.selection.slide != slide)
+    {
+        let _ = app.run("slide.go", json!({"index": slide}));
+    }
     if live.tab.is_some() || live.after {
         return Reply::from_result(app.run(&live.command, live.params.clone()));
     }

@@ -169,6 +169,19 @@ static FREEFORM_GLYPHS: LazyLock<Vec<FreeformGlyph>> =
     LazyLock::new(|| deckcraft_engine::tools::FREEFORM_TOOLS.iter().map(|(name, _)| FreeformGlyph { name }).collect());
 
 /// Shows preset categories and freeform tools as glyph tiles, returning the chosen tool.
+/// Text Box: arms the drawing of a text box, dragged out on the slide (or clicked for one that grows with its text), as
+/// a shape of the Shapes gallery is; clicked again it puts the plain pointer back
+pub(crate) fn text_box_button(app: &mut SlideApp, ui: &mut Ui) {
+    let shown = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(tl!("Text Box")))
+        .icon(crate::icons::Icon::TextBox.id())
+        .arrangement(craft::ui::buttons::Arrangement::Stacked)
+        .enabled(craft::ui::runtime::commands::resolve(ui.ctx(), "insert.textBox").enabled)
+        .show(ui);
+    if shown.response.clicked() {
+        let _ = app.run("tool.set", json!({"kind": "textBox", "toggle": true}));
+    }
+}
+
 pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
     let mut tiles = Vec::new();
     let mut groups = Vec::new();

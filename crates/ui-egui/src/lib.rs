@@ -165,6 +165,10 @@ pub struct SlideApp {
     /// How long each pick was shown under the pointer before its click, and each wait of a way ([`agent_aim`])
     #[cfg(not(target_arch = "wasm32"))]
     agent_timings: Vec<agent_aim::Timing>,
+    /// Where the pointer goes once the command it acted out was answered: off the menu pick it left over the slide or
+    /// its thumbnails, onto what the command worked on
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_after: Option<egui::Pos2>,
     /// The person beside the agent in the window: their input sorted, their selection kept, their undo told
     #[cfg(not(target_arch = "wasm32"))]
     agent_shared: agent_aim::Shared,

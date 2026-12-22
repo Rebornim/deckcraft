@@ -396,7 +396,7 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
             let _ = app.run("tool.set", json!({"kind": "shape", "preset": preset}));
         }
     });
-    Button::command("insert.textBox").label(Word::plain(tl!("Text Box"))).icon(Icon::TextBox.id()).arrangement(Arrangement::Stacked).show(ui);
+    super::galleries::text_box_button(app, ui);
     let arrange = Button::new(Word::plain(tl!("Arrange")))
         .icon(Icon::Arrange.id())
         .arrangement(Arrangement::Stacked)

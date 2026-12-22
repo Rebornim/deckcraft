@@ -96,7 +96,7 @@ pub(crate) fn shape_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 let _ = app.run("tool.set", json!({"kind": "shape", "preset": preset}));
             }
         });
-        Button::command("insert.textBox").icon(Icon::TextBox.id()).label(tl!("Text Box")).arrangement(Arrangement::Stacked).show(ui);
+        super::galleries::text_box_button(app, ui);
         let response = Button::new(crate::i18n::t_flat("Edit Shape"))
             .icon(Icon::EditShape.id())
             .arrangement(Arrangement::Stacked)

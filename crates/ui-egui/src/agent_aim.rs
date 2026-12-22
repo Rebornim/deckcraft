@@ -54,10 +54,14 @@ const DIRECT: &[&str] = &[
 pub(crate) fn point(app: &SlideApp, ctx: &Context) {
     aim(ctx, |_, _, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
-        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), ..Work::default() };
+        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), clear: beside_pointer(ctx), ..Work::default() };
         // A command with no way through the window: the pointer, which clicked nothing, stays where it is, never going
         // onto a thing as if it worked on it
         if ran {
+            // Off the menu pick its last click left over the slide or its thumbnails, onto what it worked on
+            if let Some(at) = app.agent_after {
+                work.changed = vec![egui::Rect::from_center_size(at, egui::vec2(2.0, 2.0))];
+            }
             return Some(work);
         }
         work.whole = true;
@@ -70,6 +74,21 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
         work.keys = live::keys(app);
         Some(work)
     });
+}
+
+/// The controls and text the window shows beside the pointer, not the one it stands on: its name is put clear of them
+fn beside_pointer(ctx: &Context) -> Vec<Rect> {
+    let Some(at) = now_at(ctx).0 else { return Vec::new() };
+    let host = WindowHost::of(ctx);
+    let Some(tree) = host.access_tree_view(ViewportId::ROOT) else { return Vec::new() };
+    let near = Rect::from_center_size(at, egui::vec2(320.0, 200.0));
+    tree.keys()
+        .into_iter()
+        .filter(|key| tree.name_of(*key).is_some_and(|name| !name.trim().is_empty()))
+        .filter_map(|key| tree.bounds_of(key))
+        .filter(|rect| rect.is_finite() && rect.is_positive() && rect.width() <= 360.0 && rect.height() <= 64.0)
+        .filter(|rect| rect.intersects(near) && !rect.contains(at))
+        .collect()
 }
 
 /// A command's way through the ribbon: the ribbon tab (the one that comes with the selection once the shape it works

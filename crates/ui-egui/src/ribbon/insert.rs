@@ -169,7 +169,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
     });
     row.group(RibbonGroup::new("text", tl!("Text"), Icon::TextBox.id().into()), |ui| {
-        Button::command("insert.textBox").icon(Icon::TextBox.id()).arrangement(Arrangement::Stacked).show(ui);
+        super::galleries::text_box_button(app, ui);
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "headerFooter"})))
             .label(crate::i18n::t_flat("Header & Footer"))
             .icon(Icon::HeaderFooter.id())
