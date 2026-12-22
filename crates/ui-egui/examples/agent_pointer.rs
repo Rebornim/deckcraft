@@ -1129,6 +1129,13 @@ fn ideas(app: &SlideApp) {
     for index in 0..state.doc.slides.len() {
         let ideas: Vec<&str> = deckcraft_engine::cmd::ideas::ideas_for(&state.doc, index).iter().map(|(id, _)| *id).collect();
         println!("IDEAS slide {} of {}: {ideas:?}", index + 1, state.doc.slides.len());
+        // Each shape of a slide with none, to see what is in the way: AP_SHAPES=1
+        if ideas.is_empty() && std::env::var_os("AP_SHAPES").is_some() {
+            for shape in &state.doc.slides[index].shapes {
+                let all = serde_json::to_string(shape).unwrap_or_default();
+                println!("   SHAPE {}", all.chars().take(600).collect::<String>());
+            }
+        }
     }
 }
 
