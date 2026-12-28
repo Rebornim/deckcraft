@@ -1551,7 +1551,8 @@ fn on_it(ctx: &Context, rect: Rect, steady: bool) -> Option<Pos2> {
     if landed(ctx, rect.center()) {
         return Some(rect.center());
     }
-    now_at(ctx).0.filter(|now| steady && rect.shrink(2.0).contains(*now))
+    // A place as small as a point (a spot on a shape) counts once the pointer stands on its middle
+    now_at(ctx).0.filter(|now| steady && (rect.shrink(2.0).contains(*now) || now.distance(rect.center()) < 3.0))
 }
 
 /// Whether the pointer stands still, as at the end of its way to a place, not on its way across it: where it has been
