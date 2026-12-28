@@ -1226,7 +1226,12 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize, still: bool) {
         && stop.is_some_and(|now| now + 1 == stop_after(live, i))
         && live.steps[i].rect.is_some_and(|rect| on_it(ctx, rect, still).is_some());
     let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
-    if own || ahead {
+    // Come to the middle of the step's place at its own stop, as its glide ends: held there, so a show whose legs are
+    // short does not go on past a place the window has not been given its click on
+    let arrived = clicks
+        && stop.is_some_and(|now| now + 1 == stop_after(live, i))
+        && live.steps[i].rect.is_some_and(|rect| now_at(ctx).0.is_some_and(|at| at.distance(rect.center()) < 3.0));
+    if own || ahead || arrived {
         let now = ctx.input(|input| input.time);
         let since = match live.held_on {
             Some((step, since)) if step == i => since,

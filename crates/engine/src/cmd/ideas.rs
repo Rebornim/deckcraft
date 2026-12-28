@@ -33,18 +33,30 @@ const TEXT_IDEAS: [Idea; 3] =
 /// The roles of a slide's top-level shapes, by index.
 struct Roles {
     title: Option<usize>,
+    /// The title has text of its own
+    titled: bool,
     picture: Option<usize>,
     text: Vec<usize>,
+    /// Placeholders with no text yet (a new content slide's), arranged as the text is on a slide with no text
+    empty: Vec<usize>,
+}
+
+impl Roles {
+    /// The shapes stacked as the slide's text: its text, else its empty placeholders
+    fn stacked(&self) -> &[usize] {
+        if self.text.is_empty() { &self.empty } else { &self.text }
+    }
 }
 
 fn roles(shapes: &[Shape]) -> Roles {
-    let mut r = Roles { title: None, picture: None, text: vec![] };
+    let mut r = Roles { title: None, titled: false, picture: None, text: vec![], empty: vec![] };
     for (i, s) in shapes.iter().enumerate() {
         if s.hidden {
             continue;
         }
         if s.ph.as_ref().is_some_and(|p| p.kind.is_title()) && r.title.is_none() {
             r.title = Some(i);
+            r.titled = s.text.as_ref().is_some_and(|t| !t.text().trim().is_empty());
         } else if matches!(s.kind, ShapeKind::Picture { .. }) {
             // The largest picture leads.
             let area = |j: usize| shapes.get(j).and_then(|s| s.xfrm).map(|x| x.w * x.h).unwrap_or(0.0);
@@ -53,6 +65,8 @@ fn roles(shapes: &[Shape]) -> Roles {
             }
         } else if s.text.as_ref().is_some_and(|t| !t.text().trim().is_empty()) {
             r.text.push(i);
+        } else if s.ph.is_some() {
+            r.empty.push(i);
         }
     }
     r
@@ -99,7 +113,8 @@ pub fn ideas_for(doc: &Presentation, index: usize) -> Vec<Idea> {
     let r = roles(&slide.shapes);
     if r.picture.is_some() {
         PICTURE_IDEAS.to_vec()
-    } else if r.title.is_some() && !r.text.is_empty() {
+    } else if r.title.is_some() && (!r.text.is_empty() || r.titled) {
+        // A titled slide whose content placeholders are still empty is arranged too: they go where its text would
         TEXT_IDEAS.to_vec()
     } else {
         vec![]
@@ -150,10 +165,10 @@ pub fn apply_idea(doc: &mut Presentation, sel: &Selection, index: usize, id: &st
     let mut place: Vec<(usize, Xfrm)> = vec![];
     // Text shapes stacked in a box.
     let stack = |b: Xfrm, out: &mut Vec<(usize, Xfrm)>| {
-        let n = r.text.len().max(1) as f64;
+        let n = r.stacked().len().max(1) as f64;
         let gap = m * 0.4;
         let h = ((b.h - gap * (n - 1.0)) / n).max(1.0);
-        for (k, i) in r.text.iter().enumerate() {
+        for (k, i) in r.stacked().iter().enumerate() {
             out.push((*i, Xfrm::new(b.x, b.y + k as f64 * (h + gap), b.w, h)));
         }
     };
@@ -506,6 +521,28 @@ mod tests {
         assert!(s.execute("design.applyIdea", &json!({"id": "pictureLeft"})).is_err());
         Arc::make_mut(&mut Arc::make_mut(&mut s.doc_mut().unwrap().doc).slides[0]).shapes[3].hidden = true;
         assert_eq!(ideas_for(&s.doc().unwrap().doc, 0).len(), 4);
+    }
+
+    #[test]
+    fn a_titled_slide_with_empty_placeholders_gets_text_ideas_that_move_them() {
+        let mut s = deck(false);
+        let slide = Arc::make_mut(&mut Arc::make_mut(&mut s.doc_mut().unwrap().doc).slides[0]);
+        slide.shapes[1] = Shape {
+            id: ShapeId(501),
+            ph: Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() }),
+            xfrm: Some(Xfrm::new(50.0, 140.0, 860.0, 350.0)),
+            ..Default::default()
+        };
+        let before = shape(&s, 501).xfrm.unwrap();
+        assert_eq!(ideas_for(&s.doc().unwrap().doc, 0).len(), 3);
+        s.execute("design.applyIdea", &json!({"id": "titleColumn"})).unwrap();
+        let (title, body) = (shape(&s, 500).xfrm.unwrap(), shape(&s, 501).xfrm.unwrap());
+        assert_ne!(body, before, "the empty placeholder goes where the text would");
+        assert!(!overlaps(title, body));
+        // An untitled slide with nothing typed has nothing to arrange
+        let slide = Arc::make_mut(&mut Arc::make_mut(&mut s.doc_mut().unwrap().doc).slides[0]);
+        slide.shapes[0].text = None;
+        assert!(ideas_for(&s.doc().unwrap().doc, 0).is_empty());
     }
 
     #[test]
