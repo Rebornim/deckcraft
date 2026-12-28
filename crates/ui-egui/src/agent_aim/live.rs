@@ -366,7 +366,7 @@ pub(crate) fn trace(app: &SlideApp, ctx: &Context) -> String {
     let next = live.steps.iter().position(|step| !step.done);
     let step = next.and_then(|i| live.steps.get(i));
     format!(
-        "idle={idle} {} step {next:?} of {} {:?} {:?} at {:?} pressed={} typed={} answering={} noroute={:?} failed={:?} stop={:?}",
+        "idle={idle} {} step {next:?} of {} {:?} {:?} at {:?} pressed={} typed={} answering={} noroute={:?} failed={:?} stop={:?} stops={} {:?}",
         live.command,
         live.steps.len(),
         step.map(|step| &step.at),
@@ -378,6 +378,8 @@ pub(crate) fn trace(app: &SlideApp, ctx: &Context) -> String {
         live.noroute,
         live.failed,
         pointer::stop_now(ctx),
+        stops(app, ctx).len(),
+        stops(app, ctx).iter().take(6).collect::<Vec<_>>(),
     )
 }
 
@@ -2256,10 +2258,15 @@ fn routed(app: &mut SlideApp, live: &Live) -> Reply {
         return Reply::from_result(Ok(json!({})));
     }
     let Some(expected) = &live.expected else { return Reply::from_result(Ok(Value::Null)) };
-    if let Some(state) = app.session.active_mut()
-        && state.doc != expected.doc
-    {
-        state.doc = expected.doc.clone();
+    if let Some(state) = app.session.active_mut() {
+        if state.doc != expected.doc {
+            state.doc = expected.doc.clone();
+        }
+        // The window's way may leave another slide current (a thumbnail it clicked on the way) than the command does:
+        // the command's own slide and selection stay, so a new slide after it goes where the command puts it
+        if state.selection.slide != expected.slide && expected.slide < state.doc.slides.len() {
+            state.selection = deckcraft_engine::Selection { slide: expected.slide, shapes: expected.shapes.clone(), ..Default::default() };
+        }
     }
     Reply::from_result(Ok(expected.reply.clone()))
 }
