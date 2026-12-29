@@ -1551,8 +1551,14 @@ fn on_it(ctx: &Context, rect: Rect, steady: bool) -> Option<Pos2> {
     if landed(ctx, rect.center()) {
         return Some(rect.center());
     }
-    // A place as small as a point (a spot on a shape) counts once the pointer stands on its middle
-    now_at(ctx).0.filter(|now| steady && (rect.shrink(2.0).contains(*now) || near_middle(rect, *now)))
+    // A place as small as a point (a spot on a shape) counts once the pointer stands on its middle, and its click is
+    // given there, not a pixel or two off it, where the pointer was held as it came
+    let now = now_at(ctx).0.filter(|_| steady)?;
+    if rect.shrink(2.0).contains(now) {
+        Some(now)
+    } else {
+        near_middle(rect, now).then_some(rect.center())
+    }
 }
 
 /// Whether `at` is at the middle of `rect`, as near as the pointer counts as having come to a place
