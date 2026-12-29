@@ -298,7 +298,8 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("format.underline", json!({})),
         ("text.exit", json!({})),
         ("shape.insert=star", json!({"preset": "star5", "rect": [600.0, 60.0, 90.0, 90.0]})),
-        ("insert.icon", json!({"name": "heart", "rect": [740.0, 70.0, 72.0, 72.0]})),
+        // As the tester sends it: an icon smaller than the window makes it, over the box
+        ("insert.icon", json!({"name": "star", "rect": [700.0, 60.0, 60.0, 60.0]})),
         ("arrange.align", json!({"edge": "right", "ids": ["$star"]})),
         ("arrange.bringToFront", json!({"ids": ["$box"]})),
         ("arrange.group=group", json!({"ids": ["$star", "$box"]})),
@@ -475,9 +476,10 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("selection.showAll", json!({})),
         ("selection.select", json!({"id": "$tri"})),
         ("view.guides", json!({"on": true})),
-        ("guide.add", json!({"vertical": true, "pos": 200.0})),
-        ("guide.move", json!({"index": 2, "pos": 300.0})),
-        ("guide.delete", json!({"index": 2})),
+        // As the tester sends them: a guide added on the middle one, then the first guide moved and taken away
+        ("guide.add", json!({"vertical": true, "pos": 480.0})),
+        ("guide.move", json!({"index": 0, "pos": 300.0})),
+        ("guide.delete", json!({"index": 0})),
         ("view.guides", json!({"on": false})),
         ("view.ruler", json!({"on": true})),
         ("view.ruler", json!({"on": false})),
