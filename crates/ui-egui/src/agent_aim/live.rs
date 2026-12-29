@@ -1230,7 +1230,7 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize, still: bool) {
     // short does not go on past a place the window has not been given its click on
     let arrived = clicks
         && stop.is_some_and(|now| now + 1 == stop_after(live, i))
-        && live.steps[i].rect.is_some_and(|rect| now_at(ctx).0.is_some_and(|at| at.distance(rect.center()) < 3.0));
+        && live.steps[i].rect.is_some_and(|rect| now_at(ctx).0.is_some_and(|at| near_middle(rect, at)));
     if own || ahead || arrived {
         let now = ctx.input(|input| input.time);
         let since = match live.held_on {
@@ -1552,7 +1552,12 @@ fn on_it(ctx: &Context, rect: Rect, steady: bool) -> Option<Pos2> {
         return Some(rect.center());
     }
     // A place as small as a point (a spot on a shape) counts once the pointer stands on its middle
-    now_at(ctx).0.filter(|now| steady && (rect.shrink(2.0).contains(*now) || now.distance(rect.center()) < 3.0))
+    now_at(ctx).0.filter(|now| steady && (rect.shrink(2.0).contains(*now) || near_middle(rect, *now)))
+}
+
+/// Whether `at` is at the middle of `rect`, as near as the pointer counts as having come to a place
+fn near_middle(rect: Rect, at: Pos2) -> bool {
+    Rect::from_center_size(rect.center(), Vec2::splat(4.0)).contains(at)
 }
 
 /// Whether the pointer stands still, as at the end of its way to a place, not on its way across it: where it has been
