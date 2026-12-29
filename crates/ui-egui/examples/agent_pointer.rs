@@ -309,7 +309,10 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("insert.table=table", json!({"rows": 3, "cols": 3, "rect": [80.0, 80.0, 360.0, 150.0]})),
         ("text.set", json!({"id": "$table", "cell": [0, 0], "text": "Day"})),
         ("table.style", json!({"style": "medium2-accent2", "id": "$table"})),
-        ("insert.chart=chart", json!({"type": "column", "rect": [500.0, 80.0, 380.0, 260.0], "categories": ["A", "B", "C"], "series": [{"name": "Hits", "values": [3, 5, 2]}]})),
+        (
+            "insert.chart=chart",
+            json!({"type": "column", "rect": [500.0, 80.0, 380.0, 260.0], "categories": ["A", "B", "C"], "series": [{"name": "Hits", "values": [3, 5, 2]}]}),
+        ),
         ("chart.options", json!({"title": "Tickets", "id": "$chart"})),
         ("insert.smartArt", json!({"kind": "cycle"})),
         ("design.theme", json!({"name": "Coral Reef"})),
@@ -513,7 +516,10 @@ fn tour_calls() -> Vec<(&'static str, serde_json::Value)> {
         ("table.eraseLine", json!({"id": "$t", "at": [300.0, 175.0]})),
         // 229-249 charts, animation, transitions
         ("slide.new", json!({"layout": "blank"})),
-        ("insert.chart=c", json!({"type": "line", "rect": [120.0, 80.0, 480.0, 300.0], "categories": ["Q1", "Q2", "Q3"], "series": [{"name": "Sales", "values": [4, 6, 5]}]})),
+        (
+            "insert.chart=c",
+            json!({"type": "line", "rect": [120.0, 80.0, 480.0, 300.0], "categories": ["Q1", "Q2", "Q3"], "series": [{"name": "Sales", "values": [4, 6, 5]}]}),
+        ),
         ("chart.type", json!({"type": "pie", "id": "$c"})),
         ("chart.type", json!({"type": "bar", "id": "$c"})),
         (
@@ -979,10 +985,12 @@ fn main() {
     let (replies, since, mut did, mut notices) = (std::cell::Cell::new(0), std::cell::Cell::new(0), Vec::new(), 0);
     // The shared-window scene's answers in order: the result, the error, and the deck's facts as each came
     let mut answers: Vec<(Option<serde_json::Value>, Option<String>, (usize, usize, bool))> = Vec::new();
+    // The pointer is never drawn on a slide show the audience sees: the passes that drew the show (it was on as they
+    // began), and those of them that drew the pointer
+    let (mut presenting, mut show_passes, mut drawn_on_show) = (false, 0usize, 0usize);
     // Every frame of the commands looked at closely, the rest as usual: AP_CLOSE=format.case,table.cellFill
-    let close: Vec<String> = std::env::var("AP_CLOSE")
-        .map(|list| list.split(',').map(|command| format!(" {command} ")).collect())
-        .unwrap_or_default();
+    let close: Vec<String> =
+        std::env::var("AP_CLOSE").map(|list| list.split(',').map(|command| format!(" {command} ")).collect()).unwrap_or_default();
     let save = |frame: usize| {
         let near = !close.is_empty() && {
             let h = cell.borrow();
@@ -1041,6 +1049,14 @@ fn main() {
                 println!("CHANGE f{frame:04} pointer {at:?} during the show of {acting:?}");
             }
             doc = now;
+            if presenting {
+                show_passes += 1;
+                if pointer::drawn(&cell.borrow().ctx) {
+                    drawn_on_show += 1;
+                    println!("ONSHOW f{frame:04} the pointer is drawn on the slide show");
+                }
+            }
+            presenting = cell.borrow().state().0.agent_presenting();
             since.set(since.get() + 1);
             if dc6 || tour || shared {
                 let h = cell.borrow();
@@ -1080,6 +1096,11 @@ fn main() {
     }
     ideas(&h.state().0);
     let failed = gate(&h.state().0.agent_timings());
+    println!(
+        "SHOW {}: the pointer drawn in {drawn_on_show} of {show_passes} passes that drew a slide show",
+        if drawn_on_show == 0 { "PASS" } else { "FAIL" }
+    );
+    let failed = failed || drawn_on_show > 0;
     if shared {
         let count = |kind: &str| outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count();
         let checks = [

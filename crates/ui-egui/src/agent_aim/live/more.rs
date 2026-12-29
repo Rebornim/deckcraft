@@ -28,6 +28,8 @@ pub(super) enum Check {
     Show(bool),
     /// A slide show is on this slide
     ShowAt(usize),
+    /// A slide show moved on from this slide and step: to the next step of the slide (an animation) or to another slide
+    ShowFrom(usize, usize),
     /// An ink tool (true) or the select tool
     Ink(bool),
     /// More documents are open than this many, and the File view is closed
@@ -145,6 +147,7 @@ pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
         Check::Pane(pane) => app.ui.pane == *pane,
         Check::Show(on) => app.show.is_some() == *on,
         Check::ShowAt(slide) => app.show.as_ref().is_some_and(|show| show.state.slide == *slide),
+        Check::ShowFrom(slide, step) => app.show.as_ref().is_some_and(|show| (show.state.slide, show.state.step) != (*slide, *step)),
         Check::Ink(ink) => matches!(app.session.tool.kind, deckcraft_engine::ToolKind::Ink { .. }) == *ink,
         Check::Opened(before) => app.session.documents().len() > *before && !app.backstage_open(),
         Check::Thesaurus(word) => app.ui.pane.as_deref() == Some("thesaurus") && app.thesaurus_query.trim() == word.trim(),
@@ -505,13 +508,15 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "slide.next" | "slide.previous" | "slide.first" | "slide.last" => {
             if let Some(show) = app.show.as_ref() {
                 let at = show.state.slide;
-                let (step, to) = match command {
-                    "slide.next" => (key(Key::Right, "→"), (at + 1).min(count - 1)),
-                    "slide.previous" => (key(Key::Left, "←"), at.saturating_sub(1)),
-                    "slide.first" => (key(Key::Home, "Home"), 0),
-                    _ => (key(Key::End, "End"), count - 1),
+                // Next and previous go a step of the slide's animations first, where it has them, as in the show
+                let moved = Check::ShowFrom(at, show.state.step);
+                let (step, check) = match command {
+                    "slide.next" => (key(Key::Right, "→"), moved),
+                    "slide.previous" => (key(Key::Left, "←"), moved),
+                    "slide.first" => (key(Key::Home, "Home"), Check::ShowAt(0)),
+                    _ => (key(Key::End, "End"), Check::ShowAt(count - 1)),
                 };
-                return Some(Plan { steps: vec![step], check: Check::ShowAt(to), chain: None, lenient: false, after: true, selects: false });
+                return Some(Plan { steps: vec![step], check, chain: None, lenient: false, after: true, selects: false });
             }
             let to = match command {
                 "slide.next" => (now + 1).min(count - 1),

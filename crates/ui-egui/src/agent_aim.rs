@@ -8,7 +8,7 @@ mod live;
 
 pub(crate) use live::{Live, Outcome, Shared, Timing, answer_stopped, claim, document, drive, enter, finish, gate, handled, refuse, resume, trace};
 
-use craft::automation::pointer::{Stop, Work, aim, note, noted, now_at};
+use craft::automation::pointer::{Stop, Work, aim, note, noted, now_at, set_hidden};
 use craft::behavior::kurbo;
 use craft::ui::runtime::windows::WindowHost;
 use deckcraft_engine::TextSel;
@@ -52,9 +52,18 @@ const DIRECT: &[&str] = &[
 /// Tells the agent pointer where the command it shows works now: the steps of its way through the window. A command
 /// with none leaves the pointer where it is.
 pub(crate) fn point(app: &SlideApp, ctx: &Context) {
+    // A slide show presents to an audience: the pointer goes on acting there, but is never drawn on it
+    set_hidden(ctx, presenting(app));
     aim(ctx, |_, _, ran| {
         let accent = crate::theme::Tokens::get(ctx).accent;
-        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), clear: beside_pointer(ctx), ..Work::default() };
+        let mut clear = beside_pointer(ctx);
+        // A drag on the canvas shows its values (a size, a guide's distance) beside the pointer, below and to the right
+        if app.agent_live.as_ref().is_some_and(|live| live.dragging())
+            && let Some(at) = now_at(ctx).0
+        {
+            clear.push(Rect::from_min_size(at + egui::vec2(4.0, 4.0), egui::vec2(150.0, 48.0)));
+        }
+        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), clear, ..Work::default() };
         // A command with no way through the window: the pointer, which clicked nothing, stays where it is, never going
         // onto a thing as if it worked on it
         if ran {
@@ -74,6 +83,11 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
         work.keys = live::keys(app);
         Some(work)
     });
+}
+
+/// Whether the window presents a slide show to an audience (not reading view, nor a tab's preview of a slide)
+pub(crate) fn presenting(app: &SlideApp) -> bool {
+    app.show.as_ref().is_some_and(|show| !show.reading && !show.preview_only)
 }
 
 /// The controls and text the window shows beside the pointer, not the one it stands on: its name is put clear of them

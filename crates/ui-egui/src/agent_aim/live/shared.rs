@@ -54,6 +54,30 @@ pub(crate) struct Shared {
     undone: Vec<String>,
     /// The document a stop put back, and the frames left in which what the stopped input still does is taken back too
     restore: Option<(DocState, u8)>,
+    /// The slide the editor showed as an agent's slide show opened, given back to the editor once the show ends
+    show_return: Option<usize>,
+    /// The editor's slide as last seen with no show
+    editor_slide: Option<usize>,
+}
+
+/// The editor gives back the slide it showed as an agent's slide show opened, at once as the show ends: the show leaves
+/// it on the slide it got to. Once a frame.
+pub(super) fn show_return(app: &mut SlideApp) {
+    let starting = app.agent_live.as_ref().is_some_and(|live| matches!(live.command.as_str(), "show.fromStart" | "show.fromCurrent" | "show.start"));
+    if app.show.is_some() {
+        if starting && app.agent_shared.show_return.is_none() {
+            app.agent_shared.show_return = app.agent_shared.editor_slide;
+        }
+        return;
+    }
+    let Some(state) = app.session.active_mut() else { return };
+    if let Some(slide) = app.agent_shared.show_return.take()
+        && slide < state.doc.slides.len()
+        && state.selection.slide != slide
+    {
+        state.selection = Selection { slide, ..Default::default() };
+    }
+    app.agent_shared.editor_slide = Some(state.selection.slide);
 }
 
 /// How many of the agent's changes are kept for its own undo

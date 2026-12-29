@@ -328,12 +328,11 @@ pub(crate) struct Live {
     ringing: Option<(usize, Pos2, f64, bool)>,
     /// The window's pointer was moved aside once the way was done
     parked: bool,
-    /// The slide the editor showed when the way started: a slide show the way ends gives it back
-    slide_before: Option<usize>,
     /// The key step whose key shows beside the pointer before it is pressed, and since when
     key_shown: Option<(usize, f64)>,
-    /// The drag held at its end a moment before it is let go
+    /// The drag held at its end a moment before it is let go, and until when (input time)
     held_end: Option<usize>,
+    end_until: f64,
     /// The step being looked for, and since when (input time): a slow frame does not cut the search short
     sought: Option<(usize, f64)>,
     /// Where the pointer stands, and since when (input time): it stands still on a place once it has stood there a while
@@ -350,12 +349,23 @@ pub(crate) struct Live {
     timings: Vec<Timing>,
     /// When the way started (input time)
     began: f64,
+    /// The way started on a slide show the audience sees: nothing of it is drawn there
+    in_show: bool,
+    /// The new line in a typed text whose Enter shows beside the pointer: the step, the character and since when
+    newline: Option<(usize, usize, f64)>,
+    /// The step the pointer came onto, lit, before the window is pointed at it, and since when (input time)
+    outlined: Option<(usize, f64)>,
 }
 
 impl Live {
     /// The pointer has done its part and the window's result is being checked: the next request waits.
     pub(crate) fn answering(&self) -> bool {
         self.request.is_some()
+    }
+
+    /// The pointer holds the window's button down in a drag: the canvas shows its values beside it
+    pub(crate) fn dragging(&self) -> bool {
+        self.pressed
     }
 }
 
@@ -408,6 +418,7 @@ pub struct Timing {
 pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     // Find shows in its own box here: the agent's Find is acted out, though it only reads
     pointer::act_out_reads(ctx, &["text.find"]);
+    shared::show_return(app);
     if let Some(mut live) = app.agent_live.take() {
         fade_ring(app, ctx, &mut live);
         watch(app, ctx, &mut live);
@@ -452,6 +463,11 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     if live.noroute.is_none() && live.hushed.is_none() && step(app, ctx, &mut live) {
         live.stall = None;
         app.hold_agent_scope();
+    }
+    // The last pick given, in a menu that closed over the slide list or the slide: the pointer goes on to what it works
+    // on at once, not left standing on the thumbnail that shows where the pick was until the answer
+    if app.agent_after.is_none() && live.noroute.is_none() && live.hushed.is_none() && live.steps.iter().all(|step| step.done) {
+        app.agent_after = after_pick(app, ctx, &live);
     }
     app.agent_live = Some(live);
 }
@@ -574,9 +590,9 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         next_char: 0.0,
         ringing: None,
         parked: false,
-        slide_before: app.session.active().map(|state| state.selection.slide),
         key_shown: None,
         held_end: None,
+        end_until: 0.0,
         sought: None,
         last_at: None,
         arrived: None,
@@ -585,6 +601,9 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         stalled: None,
         timings: Vec::new(),
         began: ctx.input(|input| input.time),
+        in_show: super::presenting(app),
+        newline: None,
+        outlined: None,
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -1080,11 +1099,13 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             (Do::Drag, Some(rect)) => Some(Stop::Box(rect.left_top(), rect.right_bottom())),
             (Do::DragTo(to), Some(rect)) => {
                 let end = if step.done || live.pressed { step.to } else { place(app, ctx, to, Some(rect), &live.params) };
-                // A drag that would end where it starts (a size the thing has already) is not made
+                // A drag that would end where it starts (a size the thing has already) is not made: its stop stays in
+                // the order, taking no time, so the stops after it keep their places
                 if end.is_some_and(|end| end.center().distance(rect.center()) < 1.0) {
-                    continue;
+                    Some(Stop::Stay)
+                } else {
+                    Some(end.map_or_else(|| Stop::Missing(name_of(to)), |end| Stop::Drag(vec![rect.center(), end.center()])))
                 }
-                Some(end.map_or_else(|| Stop::Missing(name_of(to)), |end| Stop::Drag(vec![rect.center(), end.center()])))
             }
             (Do::Type(_) | Do::Look | Do::Key(..), Some(rect)) => Some(Stop::Hop(rect.center())),
             (Do::Key(..), None) => None,
@@ -1142,6 +1163,10 @@ fn name_of(at: &At) -> String {
 /// The keys the step being worked shows beside the pointer
 pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     let live = app.agent_live.as_ref()?;
+    // A show's keys are pressed on the show the audience sees: none shows, there or once it closed
+    if live.in_show {
+        return None;
+    }
     // A route that is only keys, pressed before the pointer asked, still shows them once it is done; a key of a
     // longer route shows only while it is the step being worked, never again on the clicks after it
     let only_keys = live.steps.iter().all(|step| matches!(step.act, Do::Key(..) | Do::Shut));
@@ -1154,6 +1179,8 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     match &step.act {
         Do::Key(_, _, shown) => Some(Keys::brief(*shown)),
         Do::Shut => Some(Keys::brief("Esc")),
+        // A new line typed is the Enter key: it shows as it is pressed
+        Do::Type(_) if live.newline.is_some_and(|(step, at, _)| Some(step) == i && live.typed <= at + 1) => Some(Keys::brief("Enter")),
         // A held key shows once the pointer is on the place it clicks with it, not while the click before still shows
         Do::Click(mods) if i.is_some() && (live.resting == i || live.on_step == i) => {
             if mods.shift {
@@ -1171,12 +1198,15 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
 /// Frames the window gets after a click or a key before the next step
 const QUIET: u8 = 3;
 
-/// How long the pointer rests on a menu item before it clicks it, in seconds of real time
-const HOVER: f64 = 0.5;
+/// How long a pick shows outlined under the pointer before the window is pointed at it, in seconds of real time
+const OUTLINE: f64 = 0.15;
+/// How long the pointer rests on a menu item, pointed at, before it clicks it, in seconds of real time: with its outline
+/// half a second
+const HOVER: f64 = 0.35;
 /// How long after a click a press at the same spot would still count as its second click, in seconds
 const DOUBLE_CLICK: f64 = 0.45;
-/// How long the pointer rests on another pick (a dialog's button, a way's last click) before it clicks it
-const PICK: f64 = 0.45;
+/// How long the pointer rests on another pick (a dialog's button, a way's last click), pointed at, before it clicks it
+const PICK: f64 = 0.3;
 /// The height of the window's bottom bar, whose buttons are icons with no name beside them
 const STATUS_BAR: f32 = 40.0;
 /// How long the pointer rests on a bottom bar icon before it clicks it: past the window's tooltip delay
@@ -1199,6 +1229,8 @@ const SHOWN: f64 = 0.5;
 const SLOW_FRAME: f64 = 0.05;
 /// Frames the pointer rests on a drag's start once pressed
 const PRESS: u8 = 6;
+/// How long a guide's drag stands at its end, its distance showing, before it is let go, in seconds of real time
+const TIP_SHOWN: f64 = 0.5;
 
 /// How many of the pointer's stops the steps up to step `i` make, as [`stops`] gives them: the stop after step `i`'s
 /// last
@@ -1222,9 +1254,8 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize, still: bool) {
     let stop = pointer::stop_now(ctx);
     // Held once the pointer is on the place itself, not as it comes over the place's edge on its way there: held there it
     // would stop short of where the step gives its input, and wait the hold out
-    let own = clicks
-        && stop.is_some_and(|now| now + 1 == stop_after(live, i))
-        && live.steps[i].rect.is_some_and(|rect| on_it(ctx, rect, still).is_some());
+    let own =
+        clicks && stop.is_some_and(|now| now + 1 == stop_after(live, i)) && live.steps[i].rect.is_some_and(|rect| on_it(ctx, rect, still).is_some());
     let ahead = stop.is_some_and(|now| now >= stop_after(live, i));
     // Come to the middle of the step's place at its own stop, as its glide ends: held there, so a show whose legs are
     // short does not go on past a place the window has not been given its click on
@@ -1290,6 +1321,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         if now < live.shown_until {
             live.shown_until += slow;
         }
+        if let Some((_, since)) = live.outlined.as_mut() {
+            *since += slow;
+        }
     }
     let still = steady(ctx, live);
     hold_for(ctx, live, i, still);
@@ -1337,11 +1371,26 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     let rests = rests(app, ctx, live, i);
     if rests && let Some(at) = rect.and_then(|rect| on_it(ctx, rect, still)) {
         if live.resting != Some(i) {
-            host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
-            live.resting = Some(i);
             // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment
             let rest = rest_time(app, ctx, &live.steps[i], at);
-            live.hover_until = ctx.input(|i| i.time) + rest;
+            // The pick shows outlined under the pointer a moment first, then the window's own highlight as it is pointed
+            // at; a picture whose name only the window's tooltip gives is pointed at at once
+            let now = ctx.input(|i| i.time);
+            let since = match live.outlined {
+                Some((step, since)) if step == i => since,
+                _ => {
+                    live.outlined = Some((i, now));
+                    now
+                }
+            };
+            if rest < TOOLTIP && now - since < OUTLINE {
+                pointer::pause(ctx);
+                ctx.request_repaint();
+                return false;
+            }
+            host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
+            live.resting = Some(i);
+            live.hover_until = now + rest;
             pointer::pause(ctx);
             return true;
         }
@@ -1515,11 +1564,17 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
     }
     // A guide's drag shows where it lands (its distance) a moment before it is let go
     let guide = matches!(&live.steps[i].act, Do::DragTo(end) if matches!(**end, At::GuideMoved(..)));
-    if guide && landed(ctx, to) && !ending && live.held_end != Some(i) {
-        live.held_end = Some(i);
-        live.dwell = PRESS * 3;
-        pointer::pause(ctx);
-        return None;
+    if guide && landed(ctx, to) && !ending {
+        let now = ctx.input(|input| input.time);
+        if live.held_end != Some(i) {
+            live.held_end = Some(i);
+            live.end_until = now + TIP_SHOWN;
+        }
+        if now < live.end_until {
+            pointer::pause(ctx);
+            ctx.request_repaint();
+            return None;
+        }
     }
     if landed(ctx, to) || ending || past {
         host.inject_release(ViewportId::ROOT, Some(to), Released::Button(PointerButton::Primary));
@@ -1551,14 +1606,13 @@ fn on_it(ctx: &Context, rect: Rect, steady: bool) -> Option<Pos2> {
     if landed(ctx, rect.center()) {
         return Some(rect.center());
     }
-    // A place as small as a point (a spot on a shape) counts once the pointer stands on its middle, and its click is
-    // given there, not a pixel or two off it, where the pointer was held as it came
-    let now = now_at(ctx).0.filter(|_| steady)?;
-    if rect.shrink(2.0).contains(now) {
-        Some(now)
-    } else {
-        near_middle(rect, now).then_some(rect.center())
+    // At its middle, where the app held the pointer as it came: on it at once, its click given at the middle, not a
+    // pixel or two off it
+    let now = now_at(ctx).0?;
+    if near_middle(rect, now) {
+        return Some(rect.center());
     }
+    (steady && rect.shrink(2.0).contains(now)).then_some(now)
 }
 
 /// Whether `at` is at the middle of `rect`, as near as the pointer counts as having come to a place
@@ -1581,7 +1635,7 @@ fn steady(ctx: &Context, live: &mut Live) -> bool {
 
 /// How long the pointer stands still on a control before it counts as on it, though not on its centre (a control that
 /// moved under it), in seconds
-const STEADY: f64 = 0.3;
+const STEADY: f64 = 0.15;
 
 /// Measures the way as it goes, once a frame: when the pointer came onto the step's place (a pick's time under the
 /// pointer counts from there), whether the place still shows, and how long the pointer stands with nothing given
@@ -1662,9 +1716,7 @@ fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
 fn rest_time(app: &SlideApp, ctx: &Context, step: &Step, at: Pos2) -> f64 {
     if matches!(step.at, At::Item(_) | At::Grid(..)) {
         HOVER
-    } else if at.y > ctx.content_rect().bottom() - STATUS_BAR
-        || (matches!(step.at, At::InPane(..)) && app.ui.pane.as_deref() == Some("designer"))
-    {
+    } else if at.y > ctx.content_rect().bottom() - STATUS_BAR || (matches!(step.at, At::InPane(..)) && app.ui.pane.as_deref() == Some("designer")) {
         // The status bar's buttons and the design ideas' cards are pictures alone: the pointer rests until the window's
         // own tooltip names it
         TOOLTIP
@@ -1746,7 +1798,23 @@ fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: 
     let in_menu = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
     let rest: String = text.chars().skip(live.typed).take(2).collect();
     match text.chars().nth(live.typed) {
-        Some('\n') => host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false),
+        Some('\n') => {
+            // A new line shows its key beside the pointer a moment before it is pressed
+            let since = match live.newline {
+                Some((step, at, since)) if step == i && at == live.typed => since,
+                _ => {
+                    live.newline = Some((i, live.typed, now));
+                    now
+                }
+            };
+            if now - since < KEY_LEAD {
+                live.next_char = now;
+                pointer::pause(ctx);
+                ctx.request_repaint();
+                return;
+            }
+            host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false);
+        }
         Some('\t') => host.inject_key(ViewportId::ROOT, Key::Tab, Mods::default(), false),
         Some(_) if in_menu && rest.chars().count() == 2 && rest.chars().all(|c| c.is_ascii_alphanumeric()) => {
             host.inject_text(ViewportId::ROOT, &rest);
@@ -2261,12 +2329,9 @@ fn first_difference(a: &Value, b: &Value, path: String) -> String {
 /// The window did it: the command's own values replace a drag's hair-off ones, and the agent gets the command's answer
 fn routed(app: &mut SlideApp, live: &Live) -> Reply {
     note(app, &live.command, "ROUTED", "done through the window");
-    // The show's Esc leaves the editor on the slide the show was on; the command keeps the one it was on
-    if live.command == "show.end"
-        && let Some(slide) = live.slide_before
-        && app.session.active().is_some_and(|state| state.selection.slide != slide)
-    {
-        let _ = app.run("slide.go", json!({"index": slide}));
+    // The show's Esc leaves the editor on the slide the show got to; the editor gives back the one the show started from
+    if live.command == "show.end" {
+        shared::show_return(app);
     }
     if live.tab.is_some() || live.after {
         return Reply::from_result(app.run(&live.command, live.params.clone()));

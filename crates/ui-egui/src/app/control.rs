@@ -85,6 +85,12 @@ impl SlideApp {
         }
     }
 
+    /// Whether the window presents a slide show to an audience, where the agent pointer is never drawn
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agent_presenting(&self) -> bool {
+        crate::agent_aim::presenting(self)
+    }
+
     /// What became of each agent command: done through the window (`ROUTED`), run as it is with no way through the
     /// window yet (`NOROUTE`), run as it is after the way came to another result (`MISMATCH`), or the show's keys.
     #[cfg(not(target_arch = "wasm32"))]
