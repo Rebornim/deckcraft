@@ -105,7 +105,8 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
 
 /// Plans the command's way, and the result it must come to
 pub(super) fn start(app: &mut SlideApp, ctx: &Context, live: &mut Live) {
-    let Some(plan) = plan(app, ctx, &live.command, &live.params) else {
+    let params = toggled_off(app, &live.command, &live.params).unwrap_or_else(|| live.params.clone());
+    let Some(plan) = plan(app, ctx, &live.command, &params) else {
         live.noroute = Some("no way through the window for these values".to_owned());
         return;
     };
@@ -130,6 +131,18 @@ pub(super) fn start(app: &mut SlideApp, ctx: &Context, live: &mut Live) {
     live.lenient = plan.lenient;
     live.after = plan.after;
     live.selects = plan.selects;
+}
+
+/// Bullets or numbering asked for with no `on` turn off where the paragraph has them already, whatever the mark asked:
+/// the values that say so, so the way picks None, as the command does
+fn toggled_off(app: &mut SlideApp, command: &str, p: &Value) -> Option<Value> {
+    if !matches!(command, "format.bullets" | "format.numbering") || p.get("on").is_some() {
+        return None;
+    }
+    let off = json!({"on": false});
+    let asked = dry_run(app, &[(command.to_owned(), p.clone())]).ok()?;
+    let none = dry_run(app, &[(command.to_owned(), off.clone())]).ok()?;
+    (asked.doc == none.doc).then_some(off)
 }
 
 /// Whether the window came to the state the command asks for
@@ -1788,6 +1801,9 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                     return None;
                 }
                 typed_field(&mut out, At::Field("Diagram items".to_owned(), Find::Lowest), &lines.join("\n"), false);
+            } else {
+                // No items: the box's sample lines are taken out, and the diagram comes with the command's own sample text
+                out.extend([Step::click(At::Field("Diagram items".to_owned(), Find::Lowest)), ctrl(Key::A, "Ctrl+A"), key(Key::Delete, "Del")]);
             }
             out.push(lowest("Insert"));
         }
