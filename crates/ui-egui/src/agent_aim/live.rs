@@ -1291,6 +1291,24 @@ fn frees_text(ctx: &Context, live: &mut Live, i: usize) -> bool {
 }
 
 /// Does the next step when the pointer is on it; true when it gave the window input
+/// A frame the window took long to draw showed nothing new for that while: a pick's rest and a typed value's hold count
+/// only a frame's worth of it, so what they show is seen as long on a slow window as on a quick one
+fn slow_frame(ctx: &Context, live: &mut Live) {
+    let (now, slow) = ctx.input(|input| (input.time, (f64::from(input.unstable_dt) - SLOW_FRAME).max(0.0)));
+    if slow <= 0.0 {
+        return;
+    }
+    if now < live.hover_until {
+        live.hover_until += slow;
+    }
+    if now < live.shown_until {
+        live.shown_until += slow;
+    }
+    if let Some((_, since)) = live.outlined.as_mut() {
+        *since += slow;
+    }
+}
+
 fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // Where each step is now, so an item is found below the opener the pointer clicked
     let mut before = None;
@@ -1311,20 +1329,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         before = step.rect.or(before);
     }
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
-    // A frame the window took long to draw showed nothing new for that while: a pick's rest and a typed value's hold
-    // count only a frame's worth of it, so what they show is seen as long on a slow window as on a quick one
-    let (now, slow) = ctx.input(|input| (input.time, (f64::from(input.unstable_dt) - SLOW_FRAME).max(0.0)));
-    if slow > 0.0 {
-        if now < live.hover_until {
-            live.hover_until += slow;
-        }
-        if now < live.shown_until {
-            live.shown_until += slow;
-        }
-        if let Some((_, since)) = live.outlined.as_mut() {
-            *since += slow;
-        }
-    }
+    slow_frame(ctx, live);
     let still = steady(ctx, live);
     hold_for(ctx, live, i, still);
     // The window takes a click or a key in the frames after it: what it opens shows, a text box takes the caret

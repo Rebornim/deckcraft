@@ -64,9 +64,12 @@ pub(crate) fn show_guides(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasS
         return;
     }
     let selected: Vec<_> = selection.guides.iter().map(|&index| GuideKey::new(index as u64)).collect();
+    // Given last first: of guides on the same line the press takes the one given last, so it is the first of them, the
+    // one `guide.move` and `guide.delete` name with the lowest index
     let guides: Vec<_> = original
         .iter()
         .enumerate()
+        .rev()
         .map(|(index, guide)| {
             let mut value = Guide::new(GuideKey::new(index as u64), if guide.vertical { Axis::Y } else { Axis::X }, guide.pos);
             value.line = GuideLine::Dashed;
@@ -105,6 +108,9 @@ pub(crate) fn show_guides(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasS
 }
 
 fn commit_guides(app: &mut SlideApp, before: &[DrawGuide], after: &[Guide], round: bool) -> Result<Vec<GuideKey>, String> {
+    // Back in the document's order (the control was given it last first); a new guide's key is past every other one
+    let mut after = after.to_vec();
+    after.sort_by_key(|guide| guide.key.get());
     let guides: Vec<_> = after
         .iter()
         .map(|guide| {
