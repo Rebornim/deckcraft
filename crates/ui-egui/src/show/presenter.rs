@@ -82,7 +82,7 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
 fn agent_keycap(ui: &Ui, key: &str) {
     let room = ui.max_rect();
     let accent = crate::theme::Tokens::get(ui.ctx()).accent;
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("agent-key-presenter")));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("agent-key-presenter")));
     let galley = painter.layout_no_wrap(key.to_owned(), egui::FontId::proportional(24.0), egui::Color32::WHITE);
     let size = galley.size() + egui::vec2(32.0, 16.0);
     let cap = egui::Rect::from_min_size(egui::pos2(room.right() - size.x - 24.0, room.top() + 72.0), size);
