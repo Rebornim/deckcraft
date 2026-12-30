@@ -427,6 +427,12 @@ pub(crate) fn open_keys(ctx: &Context) -> Vec<String> {
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.open_dialogs().into_iter().filter_map(|dialog| dialog.key).collect())
 }
 
+/// Whether the update prompt is open in the main window: an agent's work puts it away ([`updates_ui`])
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn update_prompt_open(ctx: &Context) -> bool {
+    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.is_open::<craft::update::stack_dialogs::UpdatePromptDialog>())
+}
+
 /// Closes the main window's top hosted dialog, as its Cancel would.
 pub(crate) fn close_top(ctx: &Context) {
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {

@@ -606,7 +606,9 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         in_show: super::presenting(app),
         newline: None,
         outlined: None,
-        foreign: crate::dialogs::top_dialog(ctx).map(|id| format!("a dialog the agent did not open covers the window ({id:?})")),
+        foreign: crate::dialogs::top_dialog(ctx)
+            .filter(|_| !crate::dialogs::update_prompt_open(ctx))
+            .map(|id| format!("a dialog the agent did not open covers the window ({id:?})")),
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -683,7 +685,9 @@ fn back_to_slide(live: &mut Live) {
     }
     let away = live.steps.iter().any(|step| matches!(step.at, At::Thumb(at) if at != slide) && matches!(step.act, Do::Click(_) | Do::Context));
     let drags = live.steps.iter().any(|step| matches!(step.act, Do::DragTo(_)) && matches!(step.at, At::Thumb(_)));
-    if away && !drags {
+    // A pane opened on the way (Design Ideas) narrows the list: the slide's thumbnail may be cut off at its edge by then
+    let pane = live.steps.iter().any(|step| matches!(step.at, At::InPane(..)));
+    if away && !drags && !pane {
         live.steps.push(Step::click(At::Thumb(slide)));
     }
 }
@@ -1152,11 +1156,6 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             out.push(found.or(step.rect).map_or_else(|| Stop::Later(name_of(&step.at)), |rect| Stop::Hop(off(ctx, rect))));
         }
     }
-    // The last pick of a menu or dialog that closes over the slide list or the slide: the pointer goes on to what the
-    // command works on as it closes, not left standing there until the answer. Its stop is there from the start
-    if picks_last(live) {
-        out.push(app.agent_after.map_or(Stop::Stay, Stop::Hop));
-    }
     out
 }
 
@@ -1315,7 +1314,8 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize, still: bool) {
         && !live.pressed
         && stop.is_some_and(|now| now + 1 == stop_after(live, i))
         && live.steps[i].rect.is_some_and(|rect| now_at(ctx).0.is_some_and(|at| near_middle(rect, at)));
-    if own || ahead || arrived || drag_start {
+    // The press shows where the drag starts a moment before it moves, every frame of that moment
+    if own || ahead || arrived || drag_start || (live.pressed && live.dwell > 0) {
         let now = ctx.input(|input| input.time);
         let since = match live.held_on {
             Some((step, since)) if step == i => since,
@@ -1628,9 +1628,8 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
         host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
         live.moved_to = Some(at);
     }
-    // A guide's drag shows where it lands (its distance) a moment before it is let go; a slide's, the list's own line
-    // where it goes in
-    let guide = matches!(&live.steps[i].act, Do::DragTo(end) if matches!(**end, At::GuideMoved(..) | At::ThumbHalf(..)));
+    // A guide's drag shows where it lands (its distance) a moment before it is let go
+    let guide = matches!(&live.steps[i].act, Do::DragTo(end) if matches!(**end, At::GuideMoved(..)));
     if guide && landed(ctx, to) && !ending {
         let now = ctx.input(|input| input.time);
         if live.held_end != Some(i) {
