@@ -1275,7 +1275,7 @@ const QUIET: u8 = 3;
 const OUTLINE: f64 = 0.15;
 /// How long the pointer rests on a menu item, pointed at, before it clicks it, in seconds of real time: with its outline
 /// half a second
-const HOVER: f64 = 0.35;
+const HOVER: f64 = 0.42;
 /// How long after a click a press at the same spot would still count as its second click, in seconds
 const DOUBLE_CLICK: f64 = 0.45;
 /// How long the pointer rests on another pick (a dialog's button, a way's last click), pointed at, before it clicks it
@@ -1482,9 +1482,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
                 return false;
             }
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
-            // Already as asked, with nothing after it but more of the same: a small check beside the pointer says so as
-            // it rests there, with no click. A row only pointed at on the way (one opening its submenu) has none
-            if live.steps.iter().skip(i).all(|step| matches!(step.act, Do::Look)) {
+            // Already as asked: a small check beside the pointer says so as it rests there, with no click. A row only
+            // pointed at on the way (one opening the submenu whose item comes next) has none
+            if matches!(live.steps[i].act, Do::Look) && !live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_))) {
                 pointer::already(ctx);
             }
             live.resting = Some(i);

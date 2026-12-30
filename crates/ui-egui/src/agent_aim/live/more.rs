@@ -784,8 +784,11 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let snap = p.get("snap").and_then(Value::as_bool);
             let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
             out.push(click("Grid Options"));
-            if snap.is_some_and(|snap| snap != app.session.prefs.snap_to_grid) {
-                out.push(Step::click(At::Check("Snap objects to grid".to_owned())));
+            // A box already as asked is pointed at, not clicked: its check says so
+            match snap {
+                Some(snap) if snap != app.session.prefs.snap_to_grid => out.push(Step::click(At::Check("Snap objects to grid".to_owned()))),
+                Some(_) => out.push(Step::new(At::Check("Snap objects to grid".to_owned()), Do::Look)),
+                None => {}
             }
             if let Some(spacing) = spacing {
                 number_field(&mut out, "Spacing (pt):", &number(spacing));
@@ -1831,15 +1834,12 @@ fn insert(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         "insert.dateTime" if text("language").is_none_or(|language| language == "en-US") && only(p, &["format", "language", "update"]) => {
             out.push(click("Date & Time"));
             let format = text("format").unwrap_or("datetime1");
-            if format != "datetime1" {
-                let rows = crate::dialogs::date_time::date_rows("en-US");
-                let sample = rows.iter().find(|(kind, _)| *kind == format)?.1.clone();
-                out.push(Step::click(At::Named(sample, Find::Lowest)));
-            }
+            let rows = crate::dialogs::date_time::date_rows("en-US");
+            let sample = rows.iter().find(|(kind, _)| *kind == format)?.1.clone();
+            // The format and the box the dialog already shows as asked are pointed at, not clicked: their check says so
+            out.push(Step::new(At::Named(sample, Find::Lowest), if format == "datetime1" { Do::Look } else { Do::Click(Mods::default()) }));
             let update = p.get("update").and_then(Value::as_bool).unwrap_or(true);
-            if !update {
-                out.push(Step::click(At::Check("Update automatically".to_owned())));
-            }
+            out.push(Step::new(At::Check("Update automatically".to_owned()), if update { Do::Look } else { Do::Click(Mods::default()) }));
             out.push(lowest("OK"));
             let mut plan = Plan::doc(out)?.lenient();
             plan.chain = Some(vec![(command.to_owned(), json!({"format": format, "update": update, "language": "en-US"}))]);
