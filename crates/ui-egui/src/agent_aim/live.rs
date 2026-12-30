@@ -1599,8 +1599,9 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
             ctx.request_repaint();
             return None;
         }
-        // The pointer may be a hair past the corner by the frame it gets there
-        let on_the_way = at.is_some_and(|at| landed(ctx, from) || along(from, to, at));
+        // The pointer may be a hair past the corner by the frame it gets there, or held a hair short of a point-sized
+        // place's middle
+        let on_the_way = at.is_some_and(|at| landed(ctx, from) || along(from, to, at) || near_middle(Rect::from_center_size(from, Vec2::ZERO), at));
         on_the_way.then(|| {
             host.inject_click(ViewportId::ROOT, from, PointerButton::Primary, 1, Mods::default(), true);
             pointer::clicked(ctx, from);
