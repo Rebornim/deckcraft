@@ -65,7 +65,10 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
         {
             clear.push(Rect::from_min_size(at + egui::vec2(4.0, 4.0), egui::vec2(150.0, 48.0)));
         }
-        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), clear, ..Work::default() };
+        // The field being typed in and the value the step sets stay readable: the name and keys go clear of them
+        clear.extend(live::working(app));
+        // Every stop is a real step through the window, also once it ran: no ring of a run shows round the pointer at rest
+        let mut work = Work { accent: Some(accent), canvas: app.canvas_rect(), clear, whole: true, ..Work::default() };
         // A command with no way through the window: the pointer, which clicked nothing, stays where it is, never going
         // onto a thing as if it worked on it
         if ran {
@@ -75,7 +78,6 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
             }
             return Some(work);
         }
-        work.whole = true;
         // Each click rings as the window is given it, never as the pointer arrives
         work.rings = true;
         work.stops = live::stops(app, ctx);
@@ -88,6 +90,14 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
 }
 
 /// Whether the window presents a slide show to an audience (not reading view, nor a tab's preview of a slide)
+/// Hides the pointer once a show the frame opened is drawn: a show started by a click this frame is on before the
+/// pointer is drawn at the frame's end, never shown for a frame over the slide the audience sees
+pub(crate) fn hide_on_show(app: &SlideApp, ctx: &Context) {
+    if presenting(app) {
+        set_hidden(ctx, true);
+    }
+}
+
 pub(crate) fn presenting(app: &SlideApp) -> bool {
     app.show.as_ref().is_some_and(|show| !show.reading && !show.preview_only)
 }

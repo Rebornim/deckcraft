@@ -1153,10 +1153,37 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
         // shows. Its stop is there from the start, found or not, so the show's stops keep their count
         let icon = matches!(&step.at, At::InPane(name, _) if ICONS.iter().any(|icon| name.starts_with(icon)) && !name.ends_with(" All"));
         if matches!(step.act, Do::Click(_)) && icon && at + 1 == count {
-            out.push(found.or(step.rect).map_or_else(|| Stop::Later(name_of(&step.at)), |rect| Stop::Hop(off(ctx, rect))));
+            out.push(found.or(step.rect).map_or_else(|| Stop::Later(name_of(&step.at)), |rect| Stop::Hop(on_row(ctx, rect))));
         }
     }
+    // A way that ends on a pick over the slide or its thumbnails: once the pick is given, the pointer goes on to what the
+    // command worked on before the answer, never left standing on what shows under the closed menu. Its stop is there
+    // from the start, so the show's stops keep their count; with nowhere to go it takes no time
+    if picks_last(live) {
+        out.push(if live.steps.iter().all(|step| step.done) {
+            after_pick(app, ctx, live).map_or(Stop::Stay, Stop::Hop)
+        } else {
+            Stop::Later("what the pick worked on".to_owned())
+        });
+    }
     out
+}
+
+/// The place of the step being worked and of the field the step before typed in: what the pointer's name and keys keep
+/// clear of, so a value being set stays readable
+pub(crate) fn working(app: &SlideApp) -> Vec<Rect> {
+    let Some(live) = app.agent_live.as_ref() else { return Vec::new() };
+    let Some(i) = live.steps.iter().position(|step| !step.done) else { return Vec::new() };
+    let field = |step: &Step| matches!(step.at, At::Field(..) | At::DialogField | At::Choice(_)) || matches!(step.act, Do::Type(_));
+    let mut out: Vec<Rect> = live.steps[i].rect.filter(|_| field(&live.steps[i]) || matches!(live.steps[i].act, Do::Key(..))).into_iter().collect();
+    out.extend(i.checked_sub(1).map(|b| &live.steps[b]).filter(|step| field(step)).and_then(|step| step.rect));
+    out
+}
+
+/// A point on the row of the Selection pane icon at `rect`, left of it over the row's name: the pointer rests on the row
+/// it worked, clear of the icon whose look is the result, never on the next row's icon
+fn on_row(ctx: &Context, rect: Rect) -> Pos2 {
+    ctx.content_rect().shrink(24.0).clamp(rect.center() - egui::vec2(rect.width() / 2.0 + 56.0, 0.0))
 }
 
 /// Whether the way ends on a pick in a menu or a dialog's OK, with no thumbnail on the way: what shows under the pick
@@ -1455,6 +1482,11 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
                 return false;
             }
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
+            // Already as asked, with nothing after it but more of the same: a small check beside the pointer says so as
+            // it rests there, with no click. A row only pointed at on the way (one opening its submenu) has none
+            if live.steps.iter().skip(i).all(|step| matches!(step.act, Do::Look)) {
+                pointer::already(ctx);
+            }
             live.resting = Some(i);
             live.hover_until = now + rest;
             pointer::pause(ctx);

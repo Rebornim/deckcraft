@@ -999,12 +999,14 @@ fn main() {
     // Every frame of the commands looked at closely, the rest as usual: AP_CLOSE=format.case,table.cellFill
     let close: Vec<String> =
         std::env::var("AP_CLOSE").map(|list| list.split(',').map(|command| format!(" {command} ")).collect()).unwrap_or_default();
+    let show_edge = std::cell::Cell::new(usize::MAX);
     let save = |frame: usize| {
-        let near = !close.is_empty() && {
+        let edge = show_edge.get();
+        let near = (edge != usize::MAX && frame <= edge + 15) || (!close.is_empty() && {
             let h = cell.borrow();
             let now = h.state().0.agent_trace(&h.ctx);
             close.iter().any(|command| now.contains(command.as_str()))
-        };
+        });
         if near || frame.is_multiple_of(every) {
             let picture = image::DynamicImage::ImageRgba8(cell.borrow_mut().render().unwrap());
             // The tour's frames at half size: thousands of them
@@ -1023,6 +1025,16 @@ fn main() {
             h.step();
         },
         |reply| {
+            // The person's mouse left lying in the window, as the tester's was: AP_MOUSE=960,540
+            if frame == 0
+                && let Some((x, y)) = std::env::var("AP_MOUSE").ok().and_then(|at| {
+                    let (x, y) = at.split_once(',')?;
+                    Some((x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
+                })
+            {
+                println!("PERSON mouse left at {x},{y}");
+                cell.borrow_mut().event(egui::Event::PointerMoved(egui::pos2(x, y)));
+            }
             if let Some((command, reply)) = reply {
                 if command == "design.applyIdea" {
                     ideas(&cell.borrow().state().0);
@@ -1057,14 +1069,20 @@ fn main() {
                 println!("CHANGE f{frame:04} pointer {at:?} during the show of {acting:?}");
             }
             doc = now;
-            if presenting {
+            // Every pass that drew a show, its first one too: the pass a click opened the show in draws it already
+            let now_presenting = cell.borrow().state().0.agent_presenting();
+            if presenting || now_presenting {
                 show_passes += 1;
-                if pointer::drawn(&cell.borrow().ctx) {
+                if pointer::drawn(&cell.borrow().ctx) && now_presenting {
                     drawn_on_show += 1;
                     println!("ONSHOW f{frame:04} the pointer is drawn on the slide show");
                 }
             }
-            presenting = cell.borrow().state().0.agent_presenting();
+            // Every frame round a show opening or closing is saved, to be looked at
+            if now_presenting != presenting {
+                show_edge.set(frame);
+            }
+            presenting = now_presenting;
             since.set(since.get() + 1);
             if dc6 || tour || shared {
                 let h = cell.borrow();

@@ -451,6 +451,8 @@ impl SlideApp {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         let roots = self.agent_scope();
         deckcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::agent_aim::hide_on_show(self, ui.ctx());
         self.settle_agent_input(ui.ctx());
     }
 
