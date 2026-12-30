@@ -155,6 +155,8 @@ impl SlideApp {
             agent_after: None,
             #[cfg(not(target_arch = "wasm32"))]
             agent_shared: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agent_seen: None,
             autosave: None,
             notices,
             palette_open: false,
@@ -290,6 +292,13 @@ impl SlideApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn enable_update_checks(&mut self) {
         updates_ui::enable(self);
+    }
+
+    /// Offers the release `tag` as a check at start that found it would: its prompt opens (the agent pointer trial).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[doc(hidden)]
+    pub fn offer_update(&mut self, tag: &str) -> Result<(), String> {
+        updates_ui::offer(self, tag)
     }
 
     /// Starts the prepared update helper after settings have been saved.

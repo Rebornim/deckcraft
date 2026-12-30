@@ -42,6 +42,10 @@ impl SlideApp {
                 break;
             }
             let Some(request) = channel.next_request() else { break };
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.agent_seen = Some(ctx.input(|input| input.time));
+            }
             // Stopped by the person: the agent's commands are refused until it resumes
             #[cfg(not(target_arch = "wasm32"))]
             let Some(request) = crate::agent_aim::refuse(self, ctx, &mut channel, request) else { continue };

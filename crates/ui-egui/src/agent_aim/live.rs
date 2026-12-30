@@ -355,6 +355,8 @@ pub(crate) struct Live {
     newline: Option<(usize, usize, f64)>,
     /// The step the pointer came onto, lit, before the window is pointed at it, and since when (input time)
     outlined: Option<(usize, f64)>,
+    /// A dialog the agent did not open was up as the way started: why the way is not tried under it
+    foreign: Option<String>,
 }
 
 impl Live {
@@ -604,6 +606,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         in_show: super::presenting(app),
         newline: None,
         outlined: None,
+        foreign: crate::dialogs::top_dialog(ctx).map(|id| format!("a dialog the agent did not open covers the window ({id:?})")),
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -649,6 +652,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
 /// Steps on the selected shape work on the one shape the command makes, when it makes one: where it lands there may be
 /// an older shape, which the pointer must not take for it
 fn pin_made(live: &mut Live) {
+    back_to_slide(live);
     let Some(expected) = live.expected.as_ref() else { return };
     let [made] = expected.shapes[..] else { return };
     if expected.before.doc.slides.iter().any(|slide| slide.shapes.iter().any(|shape| shape.id == made)) {
@@ -665,6 +669,22 @@ fn pin_made(live: &mut Live) {
         {
             **to = At::Made(made, spot);
         }
+    }
+}
+
+/// A way that clicks another slide's thumbnail (to reach a shape there, or for its menu) for a command that leaves the
+/// slide as it was: the pointer clicks the slide's own thumbnail last, so the editor goes back to it as shown, not by
+/// itself at the answer
+fn back_to_slide(live: &mut Live) {
+    let Some(expected) = live.expected.as_ref() else { return };
+    let slide = expected.slide;
+    if expected.before.selection.slide != slide {
+        return;
+    }
+    let away = live.steps.iter().any(|step| matches!(step.at, At::Thumb(at) if at != slide) && matches!(step.act, Do::Click(_) | Do::Context));
+    let drags = live.steps.iter().any(|step| matches!(step.act, Do::DragTo(_)) && matches!(step.at, At::Thumb(_)));
+    if away && !drags {
+        live.steps.push(Step::click(At::Thumb(slide)));
     }
 }
 
@@ -1132,7 +1152,20 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             out.push(found.or(step.rect).map_or_else(|| Stop::Later(name_of(&step.at)), |rect| Stop::Hop(off(ctx, rect))));
         }
     }
+    // The last pick of a menu or dialog that closes over the slide list or the slide: the pointer goes on to what the
+    // command works on as it closes, not left standing there until the answer. Its stop is there from the start
+    if picks_last(live) {
+        out.push(app.agent_after.map_or(Stop::Stay, Stop::Hop));
+    }
     out
+}
+
+/// Whether the way ends on a pick in a menu or a dialog's OK, with no thumbnail on the way: what shows under the pick
+/// once it closes is not what the command worked on
+fn picks_last(live: &Live) -> bool {
+    let Some(last) = live.steps.last() else { return false };
+    let pick = matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) || matches!(&last.at, At::Named(name, _) if name == "OK");
+    matches!(last.act, Do::Click(_)) && pick && !live.steps.iter().any(|step| matches!(step.at, At::Thumb(_) | At::ThumbHalf(..)))
 }
 
 /// How long after a way starts a menu still open counts as open, in seconds: one the start closed is gone by then
@@ -1163,7 +1196,7 @@ fn name_of(at: &At) -> String {
 /// The keys the step being worked shows beside the pointer
 pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     let live = app.agent_live.as_ref()?;
-    // A show's keys are pressed on the show the audience sees: none shows, there or once it closed
+    // A show's keys are pressed on the show the audience sees: none shows there, only in Presenter View ([`show_key`])
     if live.in_show {
         return None;
     }
@@ -1191,6 +1224,20 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
                 None
             }
         }
+        _ => None,
+    }
+}
+
+/// The key the agent presses on a slide show the audience sees, for Presenter View to show where the audience does not
+pub(crate) fn show_key(app: &SlideApp) -> Option<&'static str> {
+    let live = app.agent_live.as_ref().filter(|live| live.in_show && live.noroute.is_none() && live.hushed.is_none())?;
+    let step = match live.steps.iter().position(|step| !step.done) {
+        Some(i) => &live.steps[i],
+        None => live.steps.last()?,
+    };
+    match step.act {
+        Do::Key(_, _, shown) => Some(shown),
+        Do::Shut => Some("Esc"),
         _ => None,
     }
 }
@@ -1262,7 +1309,13 @@ fn hold_for(ctx: &Context, live: &mut Live, i: usize, still: bool) {
     let arrived = clicks
         && stop.is_some_and(|now| now + 1 == stop_after(live, i))
         && live.steps[i].rect.is_some_and(|rect| now_at(ctx).0.is_some_and(|at| near_middle(rect, at)));
-    if own || ahead || arrived {
+    // A drag of a thing is pressed where it starts: held there until the window was given the press, so what it drags
+    // goes along under the pointer, never left behind to jump at the end
+    let drag_start = matches!(live.steps[i].act, Do::DragTo(_))
+        && !live.pressed
+        && stop.is_some_and(|now| now + 1 == stop_after(live, i))
+        && live.steps[i].rect.is_some_and(|rect| now_at(ctx).0.is_some_and(|at| near_middle(rect, at)));
+    if own || ahead || arrived || drag_start {
         let now = ctx.input(|input| input.time);
         let since = match live.held_on {
             Some((step, since)) if step == i => since,
@@ -1329,6 +1382,14 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         before = step.rect.or(before);
     }
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
+    // A dialog the agent did not open covers what the way clicks: never waited out, the command runs as it is at once
+    if live.failed.is_none()
+        && crate::dialogs::top_dialog(ctx).is_some()
+        && let Some(why) = live.foreign.clone()
+    {
+        give_up(live, why);
+        return false;
+    }
     slow_frame(ctx, live);
     let still = steady(ctx, live);
     hold_for(ctx, live, i, still);
@@ -1567,8 +1628,9 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
         host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
         live.moved_to = Some(at);
     }
-    // A guide's drag shows where it lands (its distance) a moment before it is let go
-    let guide = matches!(&live.steps[i].act, Do::DragTo(end) if matches!(**end, At::GuideMoved(..)));
+    // A guide's drag shows where it lands (its distance) a moment before it is let go; a slide's, the list's own line
+    // where it goes in
+    let guide = matches!(&live.steps[i].act, Do::DragTo(end) if matches!(**end, At::GuideMoved(..) | At::ThumbHalf(..)));
     if guide && landed(ctx, to) && !ending {
         let now = ctx.input(|input| input.time);
         if live.held_end != Some(i) {
@@ -1602,7 +1664,7 @@ fn along(from: Pos2, to: Pos2, at: Pos2) -> bool {
     }
     let ahead = (at - from).dot(line) / length;
     let off = ((at - from) - line * (ahead / length)).length();
-    ahead > 0.0 && ahead <= length && off < 2.0
+    ahead > 0.0 && ahead <= length && off < 6.0
 }
 
 /// Where the pointer clicks `rect`: its centre once the pointer landed there, or where the pointer stands on it when the
@@ -1889,14 +1951,10 @@ fn note(app: &mut SlideApp, command: &str, outcome: &'static str, why: &str) {
 /// lay over the slide or its thumbnails leaves the pointer there, as if on what shows there once the menu closed; it
 /// goes to what the command worked on, or the slide's middle. A way on a thumbnail (its own menu) stays.
 fn after_pick(app: &SlideApp, ctx: &Context, live: &Live) -> Option<Pos2> {
-    let last = live.steps.last()?;
-    if !matches!(last.act, Do::Click(_)) || !matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) {
+    if !picks_last(live) {
         return None;
     }
-    if live.steps.iter().any(|step| matches!(step.at, At::Thumb(_) | At::ThumbHalf(..))) {
-        return None;
-    }
-    let at = last.rect?.center();
+    let at = live.steps.last()?.rect?.center();
     let thumbs = pointer::noted(ctx, "thumbs").is_some_and(|list| list.contains(at));
     let slide = app.canvas_rect().is_some_and(|canvas| canvas.contains(at));
     if !(thumbs || slide) {
@@ -2363,7 +2421,8 @@ fn fall_back(app: &mut SlideApp, ctx: &Context, live: &Live) -> Reply {
     let why = live.failed.clone().unwrap_or_else(|| format!("the window came to another result: {}", difference(app, live)));
     note(app, &live.command, "MISMATCH", &format!("{why} ({})", live.params));
     craft::ui::runtime::overlay::close_popups(ctx);
-    if crate::dialogs::top_dialog(ctx).is_some() {
+    // A dialog the agent did not open stays for the person
+    if live.foreign.is_none() && crate::dialogs::top_dialog(ctx).is_some() {
         crate::dialogs::close_top(ctx);
     }
     if live.pressed {

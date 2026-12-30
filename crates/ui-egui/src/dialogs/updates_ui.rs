@@ -4,7 +4,7 @@
 use craft::ui::dialog::{DialogHost, DialogResult};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
 
-use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdatePromptDialog};
 use craft::update::updater::{self, Action, Status, Updater};
 
 use crate::SlideApp;
@@ -23,6 +23,8 @@ pub(crate) struct Runtime {
     /// service only. The launch identity is read once, when the UI state is built, so every entry
     /// point below agrees and no test can reselect the process-wide identity.
     stable_services: bool,
+    /// The release whose prompt was put away while an agent worked: offered again once it is idle
+    held: Option<craft::update::Release>,
 }
 
 impl Default for Runtime {
@@ -32,6 +34,7 @@ impl Default for Runtime {
             enabled: false,
             check_requested: false,
             stable_services: crate::os_window::stable_services_allowed(),
+            held: None,
         }
     }
 }
@@ -73,10 +76,32 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
     rt.updater.tick(ctx);
 }
 
+/// How long after an agent's last request it still counts as at work, in seconds
+const AGENT_IDLE: f64 = 10.0;
+
+/// Whether an agent works in the window: a command of its being done, or one a moment ago
+fn agent_busy(app: &SlideApp, ctx: &egui::Context) -> bool {
+    app.agent_live.is_some() || app.agent_seen.is_some_and(|seen| ctx.input(|input| input.time) - seen < AGENT_IDLE)
+}
+
 /// Advances the update dialogs using the pump's already-locked host.
 pub(crate) fn run(app: &mut SlideApp, ctx: &egui::Context, host: &mut DialogHost) {
     if !app.updates_rt.stable_services {
         return;
+    }
+    // While an agent works, the update prompt never covers the window it clicks through: one already up is put away,
+    // unanswered, and offered again once the agent is idle
+    if agent_busy(app, ctx) {
+        if host.is_open::<UpdatePromptDialog>() {
+            app.updates_rt.held = app.updates_rt.updater.available().cloned().or(app.updates_rt.held.take());
+            host.cancel::<UpdatePromptDialog>(ctx);
+            let _ = host.take::<UpdatePromptDialog>();
+            log::info!("update prompt put away while an agent works: it shows again once the agent is idle");
+        }
+        return;
+    }
+    if let Some(release) = app.updates_rt.held.take() {
+        app.updates_rt.updater.offer(release);
     }
     // Installation and closing wait until every document is saved.
     let clean = !app.session.documents().iter().any(|document| document.is_dirty());

@@ -172,6 +172,9 @@ pub struct SlideApp {
     /// The person beside the agent in the window: their input sorted, their selection kept, their undo told
     #[cfg(not(target_arch = "wasm32"))]
     agent_shared: agent_aim::Shared,
+    /// When the agent's last request came (input time): while it works, no update prompt opens over the window
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_seen: Option<f64>,
     autosave: Option<craft::platform::autosave::Autosave>,
     notices: craft::ui::notices::NoticeCenter,
     palette_open: bool,

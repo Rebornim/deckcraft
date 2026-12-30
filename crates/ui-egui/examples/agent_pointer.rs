@@ -847,6 +847,14 @@ fn main() {
             let agents =
                 Agents::new(Some(link), "DeckCraft trial".into(), AgentSwitch::fixed(true, true), AgentSettings::default(), Box::new(|_| Ok(())));
             app.with_agents(agents.with_default_folder(Some(folder)));
+            // The tester's window offered an update as it opened: AP_UPDATE=1 offers one too
+            if std::env::var_os("AP_UPDATE").is_some() {
+                let _ = app.offer_update("v0.21.0");
+            }
+            // Presenter View beside the show, where the agent's keys show: AP_PRESENTER=1
+            if std::env::var_os("AP_PRESENTER").is_some() {
+                let _ = app.run("show.presenter", json!({"on": true}));
+            }
             // The tour from its first step starts on the start screen, as the app opens, with no deck
             if !(tour && from == 1) {
                 app.session.execute("file.new", &json!({})).ok();

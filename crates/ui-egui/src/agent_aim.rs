@@ -6,7 +6,9 @@
 
 mod live;
 
-pub(crate) use live::{Live, Outcome, Shared, Timing, answer_stopped, claim, document, drive, enter, finish, gate, handled, refuse, resume, trace};
+pub(crate) use live::{
+    Live, Outcome, Shared, Timing, answer_stopped, claim, document, drive, enter, finish, gate, handled, refuse, resume, show_key, trace,
+};
 
 use craft::automation::pointer::{Stop, Work, aim, note, noted, now_at, set_hidden};
 use craft::behavior::kurbo;
@@ -90,7 +92,8 @@ pub(crate) fn presenting(app: &SlideApp) -> bool {
     app.show.as_ref().is_some_and(|show| !show.reading && !show.preview_only)
 }
 
-/// The controls and text the window shows beside the pointer, not the one it stands on: its name is put clear of them
+/// The controls and text the window shows beside the pointer, and a field or row it stands on: its name is put clear of
+/// them, so a value being set stays readable
 fn beside_pointer(ctx: &Context) -> Vec<Rect> {
     let Some(at) = now_at(ctx).0 else { return Vec::new() };
     let host = WindowHost::of(ctx);
@@ -101,7 +104,7 @@ fn beside_pointer(ctx: &Context) -> Vec<Rect> {
         .filter(|key| tree.name_of(*key).is_some_and(|name| !name.trim().is_empty()))
         .filter_map(|key| tree.bounds_of(key))
         .filter(|rect| rect.is_finite() && rect.is_positive() && rect.width() <= 360.0 && rect.height() <= 64.0)
-        .filter(|rect| rect.intersects(near) && !rect.contains(at))
+        .filter(|rect| rect.intersects(near) && (!rect.contains(at) || rect.height() <= 32.0))
         .collect()
 }
 

@@ -78,6 +78,19 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
+/// The key an agent presses on the show, as a keycap at the top right of Presenter View, below its buttons
+fn agent_keycap(ui: &Ui, key: &str) {
+    let room = ui.max_rect();
+    let accent = crate::theme::Tokens::get(ui.ctx()).accent;
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("agent-key-presenter")));
+    let galley = painter.layout_no_wrap(key.to_owned(), egui::FontId::proportional(24.0), egui::Color32::WHITE);
+    let size = galley.size() + egui::vec2(32.0, 16.0);
+    let cap = egui::Rect::from_min_size(egui::pos2(room.right() - size.x - 24.0, room.top() + 72.0), size);
+    painter.rect_filled(cap, 8.0, accent);
+    painter.rect_stroke(cap, 8.0, egui::Stroke::new(2.0, egui::Color32::WHITE), egui::StrokeKind::Inside);
+    painter.galley(cap.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
+}
+
 /// Shows one presenter pass and returns whether the audience show continues.
 pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut Show, doc: &Arc<Presentation>, now: f64) -> bool {
     // A companion window takes no page room; measuring the page must not drain its link or open a window.
@@ -109,6 +122,11 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
         let mut out = Vec::new();
         let mut viewport = None;
+        // The key the agent presses on the show: shown here, where the audience does not see it
+        #[cfg(not(target_arch = "wasm32"))]
+        let agent_key = crate::agent_aim::show_key(app);
+        #[cfg(target_arch = "wasm32")]
+        let agent_key: Option<&str> = None;
         let closed = {
             let next = show.state.peek_next(doc);
             let model = PresenterModel {
@@ -147,6 +165,9 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                         viewport = Some(ui.ctx().viewport_id());
                     }
                     presenter_body(ui, cx, &model, &mut out);
+                    if let Some(key) = agent_key {
+                        agent_keycap(ui, key);
+                    }
                 })
                 .close_requested
                 .is_some()
