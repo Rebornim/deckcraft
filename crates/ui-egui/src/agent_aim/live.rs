@@ -323,6 +323,8 @@ pub(crate) struct Live {
     rung: Option<usize>,
     /// The look whose rest began with the drawn pointer on it
     checked: Option<usize>,
+    /// The look the pointer is coming onto, and since when: its rest begins [`LANDING`] after at most
+    landing: Option<(usize, f64)>,
     /// How many times Esc was pressed to close what the way left open
     shut: u8,
     /// The item whose submenu row was clicked again, once, because the item never showed
@@ -472,6 +474,8 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
         live.stall = None;
         app.hold_agent_scope();
     }
+    // Every frame while the way goes on: a window that draws only when asked never leaves a step waiting for a frame
+    ctx.request_repaint();
     // The last pick given, in a menu that closed over the slide list or the slide: the pointer goes on to what it works
     // on at once, not left standing on the thumbnail that shows where the pick was until the answer
     if app.agent_after.is_none() && live.noroute.is_none() && live.hushed.is_none() && live.steps.iter().all(|step| step.done) {
@@ -596,6 +600,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         failed: None,
         rung: None,
         checked: None,
+        landing: None,
         shut: 0,
         reopened: None,
         next_char: 0.0,
@@ -1395,7 +1400,8 @@ fn slow_frame(ctx: &Context, live: &mut Live) {
     if now < live.shown_until {
         live.shown_until += slow;
     }
-    if let Some((_, since)) = live.outlined.as_mut() {
+    // So do a click's least time on its place: a quick click is still seen on what it clicks on a slow window
+    for (_, since) in [live.outlined.as_mut(), live.arrived.as_mut(), live.ready.as_mut()].into_iter().flatten() {
         *since += slow;
     }
 }
@@ -1494,7 +1500,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
                 return false;
             }
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
-            if already && landed(ctx, at) {
+            if already && stands_on(ctx, at) {
                 pointer::already(ctx);
                 live.checked = Some(i);
             }
@@ -1582,12 +1588,12 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         }),
         Do::Drag => rect.and_then(|rect| drag(&host, ctx, live, i, rect.left_top(), rect.right_bottom(), false)),
         // Typing at the caret starts once the pointer is on it; typing in a field it clicked, at once
-        Do::Type(text) => (live.typed > 0 || rect.is_none_or(|rect| landed(ctx, rect.center()))).then(|| {
+        Do::Type(text) => (live.typed > 0 || rect.is_none_or(|rect| stands_on(ctx, rect.center()))).then(|| {
             type_next(ctx, &host, live, i, &text);
             pointer::pause(ctx);
         }),
         // A key on a shape is pressed once the pointer is on it
-        Do::Key(..) if rect.is_some_and(|rect| !landed(ctx, rect.center())) => None,
+        Do::Key(..) if rect.is_some_and(|rect| !stands_on(ctx, rect.center())) => None,
         // A way that starts with a key shows it beside the pointer a moment first
         Do::Key(..) if i == 0 && key_lead(ctx, live, i) => None,
         Do::Key(key, mods, _) => {
@@ -1752,6 +1758,15 @@ fn steady(ctx: &Context, live: &mut Live) -> bool {
     }
 }
 
+/// The longest a look waits for the drawn pointer to stand on it before it rests all the same, in seconds
+const LANDING: f64 = 0.5;
+
+/// Whether the drawn pointer stands on `at`, as near as it counts as come to the middle of a place ([`near_middle`]):
+/// held there, it comes no nearer
+fn stands_on(ctx: &Context, at: Pos2) -> bool {
+    now_at(ctx).0.is_some_and(|now| now.distance(at) < 3.0)
+}
+
 /// How long the pointer stands still on a control before it counts as on it, though not on its centre (a control that
 /// moved under it), in seconds
 const STEADY: f64 = 0.15;
@@ -1878,14 +1893,23 @@ fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: boo
     false
 }
 
-/// A look rests once the drawn pointer stands on it, its check beside it from then; other steps rest as they come
+/// A look rests once the drawn pointer stands on it, its check beside it from then, or [`LANDING`] after it came at
+/// the latest: the pointer is held where it is as it rests, so it may never come nearer. Other steps rest as they come
 fn look_lands(app: &SlideApp, ctx: &Context, live: &mut Live, i: usize, at: Pos2) {
     if live.checked == Some(i) || !matches!(live.steps[i].act, Do::Look) {
         return;
     }
     let now = ctx.input(|input| input.time);
-    if !landed(ctx, at) {
+    let since = match live.landing {
+        Some((step, since)) if step == i => since,
+        _ => {
+            live.landing = Some((i, now));
+            now
+        }
+    };
+    if !stands_on(ctx, at) && now - since < LANDING {
         live.hover_until = live.hover_until.max(now + 0.05);
+        ctx.request_repaint();
         return;
     }
     let (rest, already) = rest_time(app, ctx, live, i, at);
