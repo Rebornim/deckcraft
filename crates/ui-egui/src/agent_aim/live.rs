@@ -321,6 +321,8 @@ pub(crate) struct Live {
     failed: Option<String>,
     /// The step whose click ring was drawn before its click
     rung: Option<usize>,
+    /// The look whose rest began with the drawn pointer on it
+    checked: Option<usize>,
     /// How many times Esc was pressed to close what the way left open
     shut: u8,
     /// The item whose submenu row was clicked again, once, because the item never showed
@@ -593,6 +595,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         finished_at: None,
         failed: None,
         rung: None,
+        checked: None,
         shut: 0,
         reopened: None,
         next_char: 0.0,
@@ -1491,8 +1494,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
                 return false;
             }
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
-            if already {
+            if already && landed(ctx, at) {
                 pointer::already(ctx);
+                live.checked = Some(i);
             }
             live.resting = Some(i);
             live.hover_until = now + rest;
@@ -1500,6 +1504,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             return true;
         }
         let now = ctx.input(|i| i.time);
+        if matches!(act, Do::Look) {
+            look_lands(app, ctx, live, i, at);
+        }
         if now < live.hover_until {
             // The ring starts while what the click closes (a menu, a dialog, a tab's ribbon) still shows under it
             if matches!(act, Do::Click(_)) && live.rung != Some(i) && now >= live.hover_until - RING_LEAD {
@@ -1871,6 +1878,24 @@ fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: boo
     }
     picked(ctx, live, i);
     false
+}
+
+/// A look rests once the drawn pointer stands on it, its check beside it from then
+fn look_lands(app: &SlideApp, ctx: &Context, live: &mut Live, i: usize, at: Pos2) {
+    if live.checked == Some(i) {
+        return;
+    }
+    let now = ctx.input(|input| input.time);
+    if !landed(ctx, at) {
+        live.hover_until = live.hover_until.max(now + 0.05);
+        return;
+    }
+    let (rest, already) = rest_time(app, ctx, live, i, at);
+    if already {
+        pointer::already(ctx);
+    }
+    live.checked = Some(i);
+    live.hover_until = now + rest;
 }
 
 /// How long the pointer rests on step `i`'s place, at `at`, before it clicks, and whether the place is already as asked:
