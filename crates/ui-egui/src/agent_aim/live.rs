@@ -282,6 +282,10 @@ pub(crate) struct Live {
     after: bool,
     /// Frames the pointer rests on a drag's start once pressed
     dwell: u8,
+    /// The step ready to be given with the pointer on its place, and since when (input time): it shows a moment first
+    ready: Option<(usize, f64)>,
+    /// The drag whose press was timed
+    timed: Option<usize>,
     /// Until when the pointer rests on a menu item, lit, before it clicks it (input time, seconds)
     hover_until: f64,
     /// The step the pointer rests on
@@ -568,6 +572,8 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         lenient: false,
         after: false,
         dwell: 0,
+        ready: None,
+        timed: None,
         hover_until: 0.0,
         resting: None,
         shown_until: 0.0,
@@ -1275,11 +1281,16 @@ const QUIET: u8 = 3;
 const OUTLINE: f64 = 0.15;
 /// How long the pointer rests on a menu item, pointed at, before it clicks it, in seconds of real time: with its outline
 /// half a second
-const HOVER: f64 = 0.42;
+const HOVER: f64 = 0.3;
 /// How long after a click a press at the same spot would still count as its second click, in seconds
 const DOUBLE_CLICK: f64 = 0.45;
 /// How long the pointer rests on another pick (a dialog's button, a way's last click), pointed at, before it clicks it
 const PICK: f64 = 0.3;
+/// How long the pointer rests on a control already as asked, its check showing, before it goes on
+const LOOK: f64 = 0.55;
+/// The least time a click's, a press's or a key's place stands under the pointer before it is given, in seconds of real
+/// time: a quick click is still seen on what it clicks, before what it clicks is gone or moved
+const ON_AT_LEAST: f64 = 0.3;
 /// The height of the window's bottom bar, whose buttons are icons with no name beside them
 const STATUS_BAR: f32 = 40.0;
 /// How long the pointer rests on a bottom bar icon before it clicks it: past the window's tooltip delay
@@ -1465,7 +1476,10 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     if rests && let Some(at) = rect.and_then(|rect| on_it(ctx, rect, still)) {
         if live.resting != Some(i) {
             // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment
-            let rest = rest_time(app, ctx, &live.steps[i], at);
+            // Already as asked: a small check beside the pointer says so as it rests there, with no click. A row only
+            // pointed at on the way (one opening the submenu whose item comes next) has none
+            let already = matches!(live.steps[i].act, Do::Look) && !live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_)));
+            let rest = if already { LOOK } else { rest_time(app, ctx, &live.steps[i], at) };
             // The pick shows outlined under the pointer a moment first, then the window's own highlight as it is pointed
             // at; a picture whose name only the window's tooltip gives is pointed at at once
             let now = ctx.input(|i| i.time);
@@ -1482,9 +1496,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
                 return false;
             }
             host.inject_move(ViewportId::ROOT, at, Mods::default(), 0.0);
-            // Already as asked: a small check beside the pointer says so as it rests there, with no click. A row only
-            // pointed at on the way (one opening the submenu whose item comes next) has none
-            if matches!(live.steps[i].act, Do::Look) && !live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_))) {
+            if already {
                 pointer::already(ctx);
             }
             live.resting = Some(i);
@@ -1518,6 +1530,19 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         pointer::pause(ctx);
         ctx.request_repaint();
         return false;
+    }
+    // A click, a right click or a key on a shape that does not rest shows on its place a moment before it is given,
+    // every one timed as a pick is
+    let quick = match act {
+        Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
+        Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
+        _ => false,
+    };
+    if quick {
+        if too_soon(ctx, live, i) {
+            return false;
+        }
+        picked(ctx, live, i);
     }
     let given = match act {
         Do::Click(mods) => rect.and_then(|rect| on_it(ctx, rect, still)).map(|at| {
@@ -1645,10 +1670,15 @@ fn drag(host: &WindowHost, ctx: &Context, live: &mut Live, i: usize, from: Pos2,
         })?;
         return Some(());
     }
-    if live.dwell > 0 && !ending {
-        live.dwell -= 1;
+    // The press shows where the drag starts a few frames and a moment at least before it moves, timed as a pick is
+    if !ending && (live.dwell > 0 || too_soon(ctx, live, i)) {
+        live.dwell = live.dwell.saturating_sub(1);
         pointer::pause(ctx);
         return None;
+    }
+    if live.timed != Some(i) && !ending {
+        live.timed = Some(i);
+        picked(ctx, live, i);
     }
     // A move only when the pointer moved: input queued every frame would keep the window from ever being idle, and
     // the pointer steps only then
@@ -1764,10 +1794,36 @@ fn watch(app: &SlideApp, ctx: &Context, live: &mut Live) {
     }
 }
 
+/// Since when step `i`'s place stands under the pointer: since the pointer came onto it, or since the step was ready to be
+/// given there, whichever was first
+fn on_since(live: &Live, i: usize) -> Option<f64> {
+    let arrived = live.arrived.filter(|(step, _)| *step == i).map(|(_, since)| since);
+    let ready = live.ready.filter(|(step, _)| *step == i).map(|(_, since)| since);
+    match (arrived, ready) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Whether step `i`'s place has not stood under the pointer [`ON_AT_LEAST`] yet: the pointer waits on it, held, so a
+/// quick click, press or key is seen on what it works before it is given
+fn too_soon(ctx: &Context, live: &mut Live, i: usize) -> bool {
+    let now = ctx.input(|input| input.time);
+    if live.ready.is_none_or(|(step, _)| step != i) {
+        live.ready = Some((i, now));
+    }
+    if on_since(live, i).is_some_and(|since| now - since < ON_AT_LEAST) {
+        pointer::pause(ctx);
+        ctx.request_repaint();
+        return true;
+    }
+    false
+}
+
 /// A pick clicked: how long it stood under the pointer, and whether it still showed
 fn picked(ctx: &Context, live: &mut Live, i: usize) {
     let now = ctx.input(|input| input.time);
-    let seconds = live.arrived.filter(|(step, _)| *step == i).map_or(0.0, |(_, since)| now - since);
+    let seconds = on_since(live, i).map_or(0.0, |since| now - since);
     let step = name_of(&live.steps[i].at);
     live.timings.push(Timing { command: live.command.clone(), step, what: "HOLD", seconds, drawn: live.drawn });
 }
@@ -1987,9 +2043,29 @@ fn after_pick(app: &SlideApp, ctx: &Context, live: &Live) -> Option<Pos2> {
         return None;
     }
     let at = live.steps.last()?.rect?.center();
-    let thumbs = pointer::noted(ctx, "thumbs").is_some_and(|list| list.contains(at));
+    let over = |key: &str| pointer::noted(ctx, key).is_some_and(|rect| rect.contains(at));
     let slide = app.canvas_rect().is_some_and(|canvas| canvas.contains(at));
-    if !(thumbs || slide) {
+    if !(over("thumbs") || over("notes") || slide) {
+        return None;
+    }
+    let on = place(app, ctx, &At::Sel(more::Spot::Centre), None, &live.params).map(|rect| rect.center());
+    on.or_else(|| app.slide_rect().map(|rect| rect.center()))
+}
+
+/// Where the pointer waits while the step after a pick does not show yet (a new table, a dialog's field): on what the
+/// command works on, else on the slide, never on whatever came under the pick's menu once it closed
+pub(crate) fn waits_at(app: &SlideApp, ctx: &Context) -> Option<Pos2> {
+    let live = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.hushed.is_none())?;
+    let i = live.steps.iter().position(|step| !step.done)?;
+    let last = &live.steps[i.checked_sub(1)?];
+    let picked = matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) || live.ringing.is_some_and(|(step, _, _, popup)| step + 1 == i && popup);
+    let at = last.rect?.center();
+    // Only for a step on the slide: one in the window's controls (a pane's field, a dialog's box) comes where it comes
+    let ui = matches!(
+        live.steps[i].at,
+        At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..) | At::Choice(_) | At::Check(_) | At::InPane(..) | At::Nth(..) | At::DialogField | At::Here
+    );
+    if ui || !matches!(last.act, Do::Click(_)) || !picked || in_popup(ctx, at) {
         return None;
     }
     let on = place(app, ctx, &At::Sel(more::Spot::Centre), None, &live.params).map(|rect| rect.center());

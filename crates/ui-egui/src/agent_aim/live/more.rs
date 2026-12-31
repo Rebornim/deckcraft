@@ -318,8 +318,9 @@ fn edit(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         // Already the selection: the pointer shows each shape without a click, which would start editing its text
         let already = !add && !toggle && state.selection.text.is_none() && sorted_ids(&state.selection.shapes) == sorted_ids(&ids);
         for (i, id) in ids.iter().enumerate() {
+            // On its top handle, where it shows selected, its check beside the pointer
             if already {
-                out.push(Step::new(At::Shape(*id), Do::Look));
+                out.push(Step::new(At::Handle(*id, 1), Do::Look));
                 continue;
             }
             let mods = if toggle {
@@ -2144,6 +2145,9 @@ fn charts(app: &SlideApp, command: &str, p: &Value, mut out: Vec<Step>) -> Optio
                 };
                 if want != chart.legend.as_deref() {
                     out.extend([click("Chart Elements"), item("Legend"), item(row)]);
+                } else {
+                    // Already as asked: its row pointed at in the open submenu, its check beside the pointer
+                    out.extend([click("Chart Elements"), Step::new(At::Item("Legend".to_owned()), Do::Look), Step::new(At::Item(row.to_owned()), Do::Look)]);
                 }
             }
             for (name, row, now) in [("dataLabels", "Data Labels", chart.data_labels), ("gridlines", "Gridlines", chart.gridlines)] {
@@ -2155,6 +2159,10 @@ fn charts(app: &SlideApp, command: &str, p: &Value, mut out: Vec<Step>) -> Optio
             }
             if out.len() == start {
                 return None;
+            }
+            // The menu left open on a row only pointed at closes, its submenu first
+            if out.last().is_some_and(|step| matches!(step.act, Do::Look)) {
+                out.extend([key(Key::Escape, "Esc"), key(Key::Escape, "Esc")]);
             }
         }
         "chart.data" if only(p, &["categories", "series"]) => {

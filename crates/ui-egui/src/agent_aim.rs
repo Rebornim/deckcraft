@@ -85,6 +85,7 @@ pub(crate) fn point(app: &SlideApp, ctx: &Context) {
             work.stops = vec![Stop::Stay];
         }
         work.keys = live::keys(app);
+        work.waits_at = live::waits_at(app, ctx);
         Some(work)
     });
 }
