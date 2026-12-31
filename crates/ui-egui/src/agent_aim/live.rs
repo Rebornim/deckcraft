@@ -1475,11 +1475,9 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     let rests = rests(app, ctx, live, i);
     if rests && let Some(at) = rect.and_then(|rect| on_it(ctx, rect, still)) {
         if live.resting != Some(i) {
-            // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment
-            // Already as asked: a small check beside the pointer says so as it rests there, with no click. A row only
-            // pointed at on the way (one opening the submenu whose item comes next) has none
-            let already = matches!(live.steps[i].act, Do::Look) && !live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_)));
-            let rest = if already { LOOK } else { rest_time(app, ctx, &live.steps[i], at) };
+            // A menu's or gallery's pick rests the longest; a dialog's button or a way's last click a moment; a control
+            // already as asked as long as its check shows
+            let (rest, already) = rest_time(app, ctx, live, i, at);
             // The pick shows outlined under the pointer a moment first, then the window's own highlight as it is pointed
             // at; a picture whose name only the window's tooltip gives is pointed at at once
             let now = ctx.input(|i| i.time);
@@ -1531,18 +1529,8 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         ctx.request_repaint();
         return false;
     }
-    // A click, a right click or a key on a shape that does not rest shows on its place a moment before it is given,
-    // every one timed as a pick is
-    let quick = match act {
-        Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
-        Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
-        _ => false,
-    };
-    if quick {
-        if too_soon(ctx, live, i) {
-            return false;
-        }
-        picked(ctx, live, i);
+    if shows_first(ctx, live, i, rests, still) {
+        return false;
     }
     let given = match act {
         Do::Click(mods) => rect.and_then(|rect| on_it(ctx, rect, still)).map(|at| {
@@ -1867,9 +1855,34 @@ fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
             && (matches!(live.steps[i].at, At::Item(_) | At::Grid(..)) || last || (open && !leads_on) || app.show.is_some())
 }
 
-/// How long the pointer rests on step `step`'s place, at `at`, before it clicks
-fn rest_time(app: &SlideApp, ctx: &Context, step: &Step, at: Pos2) -> f64 {
-    if matches!(step.at, At::Item(_) | At::Grid(..)) {
+/// A click, a right click or a key on a shape that does not rest shows on its place a moment before it is given, every
+/// one timed as a pick is: true while it still waits
+fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: bool) -> bool {
+    let rect = live.steps[i].rect;
+    let quick = match live.steps[i].act {
+        Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
+        Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
+        _ => false,
+    };
+    if !quick {
+        return false;
+    }
+    if too_soon(ctx, live, i) {
+        return true;
+    }
+    picked(ctx, live, i);
+    false
+}
+
+/// How long the pointer rests on step `i`'s place, at `at`, before it clicks, and whether the place is already as asked:
+/// a small check beside the pointer says so as it rests there, with no click. A row only pointed at on the way (one
+/// opening the submenu whose item comes next) has none
+fn rest_time(app: &SlideApp, ctx: &Context, live: &Live, i: usize, at: Pos2) -> (f64, bool) {
+    let step = &live.steps[i];
+    let already = matches!(step.act, Do::Look) && !live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Item(_)));
+    let rest = if already {
+        LOOK
+    } else if matches!(step.at, At::Item(_) | At::Grid(..)) {
         HOVER
     } else if at.y > ctx.content_rect().bottom() - STATUS_BAR || (matches!(step.at, At::InPane(..)) && app.ui.pane.as_deref() == Some("designer")) {
         // The status bar's buttons and the design ideas' cards are pictures alone: the pointer rests until the window's
@@ -1877,7 +1890,8 @@ fn rest_time(app: &SlideApp, ctx: &Context, step: &Step, at: Pos2) -> f64 {
         TOOLTIP
     } else {
         PICK
-    }
+    };
+    (rest, already)
 }
 
 /// Whether a way's first key still shows beside the pointer before it is pressed: pressed at once, what it closes (a
