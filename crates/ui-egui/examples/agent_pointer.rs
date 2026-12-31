@@ -824,8 +824,10 @@ fn main() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let link = dir.clone();
+    let pace = Pace::from_env();
+    let (hz, per) = (pace.hz, pace.per);
     let mut h: egui_kittest::Harness<'_, Window> =
-        egui_kittest::Harness::builder().with_size(egui::vec2(1920.0, 1009.0)).wgpu().with_step_dt(rig::DT).build_eframe(move |cc| {
+        egui_kittest::Harness::builder().with_size(egui::vec2(1920.0, 1009.0)).wgpu().with_step_dt((1.0 / hz) as f32).build_eframe(move |cc| {
             let clipboard = craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default());
             let platform = Platform {
                 install: craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
@@ -967,23 +969,24 @@ fn main() {
         _ => old,
     };
     // An agent's pace: the next command a moment after the answer (live, about two seconds from command to command)
-    let gap = if dc6 || tour || shared { 30 } else { 0 };
+    let gap = if dc6 || tour || shared { 30 * per } else { 0 };
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false, gap);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
     // Every frame of a part looked at closely: AP_EVERY=1
     let every_env = std::env::var("AP_EVERY").ok().and_then(|every| every.parse::<usize>().ok()).filter(|every| *every > 0);
-    let every = if let Some(every) = every_env {
-        every
-    } else if bulk {
-        1
-    } else if dc6 {
-        3
-    } else if tour {
-        10
-    } else {
-        2
-    };
+    let every = per
+        * if let Some(every) = every_env {
+            every
+        } else if bulk {
+            1
+        } else if dc6 {
+            3
+        } else if tour {
+            10
+        } else {
+            2
+        };
     // Each change to the deck, with where the pointer is as it lands: a change before the pointer's click shows here
     let mut doc = None;
     let mut told = 0;
@@ -1002,11 +1005,12 @@ fn main() {
     let show_edge = std::cell::Cell::new(usize::MAX);
     let save = |frame: usize| {
         let edge = show_edge.get();
-        let near = (edge != usize::MAX && frame <= edge + 15) || (!close.is_empty() && {
-            let h = cell.borrow();
-            let now = h.state().0.agent_trace(&h.ctx);
-            close.iter().any(|command| now.contains(command.as_str()))
-        });
+        let near = (edge != usize::MAX && frame <= edge + 15 * per)
+            || (!close.is_empty() && {
+                let h = cell.borrow();
+                let now = h.state().0.agent_trace(&h.ctx);
+                close.iter().any(|command| now.contains(command.as_str()))
+            });
         if near || frame.is_multiple_of(every) {
             let picture = image::DynamicImage::ImageRgba8(cell.borrow_mut().render().unwrap());
             // The tour's frames at half size: thousands of them
@@ -1014,6 +1018,8 @@ fn main() {
             picture.to_rgb8().save(out.join(format!("play-{frame:05}.jpg"))).unwrap();
         }
     };
+    pace.listen(&cell.borrow().ctx);
+    let mut stands = Stands::default();
     session.run(
         || {
             let mut h = cell.borrow_mut();
@@ -1022,7 +1028,7 @@ fn main() {
                 let now = h.state().0.agent_trace(&h.ctx);
                 person(&mut h, replies.get(), since.get(), &now, &mut did);
             }
-            h.step();
+            pace.tick(&mut h, shared);
         },
         |reply| {
             // The person's mouse left lying in the window, as the tester's was: AP_MOUSE=960,540
@@ -1034,6 +1040,7 @@ fn main() {
             {
                 println!("PERSON mouse left at {x},{y}");
                 cell.borrow_mut().event(egui::Event::PointerMoved(egui::pos2(x, y)));
+                pace.poked.set(true);
             }
             if let Some((command, reply)) = reply {
                 if command == "design.applyIdea" {
@@ -1093,15 +1100,18 @@ fn main() {
                     trace = now;
                 }
             }
+            stands.watch(&cell.borrow(), 1.0 / hz, frame);
             save(frame);
             frame += 1;
         },
     );
-    for _ in 0..if bulk { 120 } else { 45 } {
-        cell.borrow_mut().step();
+    for _ in 0..(if bulk { 120 } else { 45 }) * per {
+        pace.tick(&mut cell.borrow_mut(), shared);
         save(frame);
         frame += 1;
     }
+    stands.end(frame);
+    pace.told(frame);
     for play in pointer::played(&h.ctx) {
         println!(
             "PLAYED {:20} label={:24} buttons={} places={} boxes={} {:.2}s #{}{}",
@@ -1121,7 +1131,7 @@ fn main() {
         println!("OUTCOME {kind} {} of {}", outcomes.iter().filter(|(_, outcome, _)| *outcome == kind).count(), outcomes.len());
     }
     ideas(&h.state().0);
-    let failed = gate(&h.state().0.agent_timings());
+    let failed = gate(&h.state().0.agent_timings(), &stands.all);
     println!(
         "SHOW {}: the pointer drawn in {drawn_on_show} of {show_passes} passes that drew a slide show",
         if drawn_on_show == 0 { "PASS" } else { "FAIL" }
@@ -1190,8 +1200,9 @@ fn ideas(app: &SlideApp) {
 
 /// The timing gate: each pick (a menu's item, a gallery's tile, a dialog's button, a way's last click) stood under the
 /// pointer 0.3 s at least before its click and was still drawn then, and no way stood 2 s with nothing given to the
-/// window. Prints each, their spread and the verdict; true when it failed.
-fn gate(timings: &[(String, String, &'static str, f64, bool)]) -> bool {
+/// window, and the pointer never stood 2 s anywhere while it acted a command out with nothing changing. Prints each,
+/// their spread and the verdict; true when it failed.
+fn gate(timings: &[(String, String, &'static str, f64, bool)], stands: &[(String, f64)]) -> bool {
     for (command, step, what, seconds, drawn) in timings {
         println!("{what} {seconds:5.2}s {command} {step:?}{}", if *drawn { "" } else { " GONE" });
     }
@@ -1228,12 +1239,124 @@ fn gate(timings: &[(String, String, &'static str, f64, bool)]) -> bool {
     let short = timings.iter().filter(|t| t.2 == "HOLD" && t.3 < 0.3).count();
     let gone = timings.iter().filter(|t| t.2 == "HOLD" && !t.4).count();
     let long = timings.iter().filter(|t| t.2 == "WAIT" && t.3 >= 2.0).count();
-    let failed = short + gone + long > 0;
+    let stood = stands.len();
+    let failed = short + gone + long + stood > 0;
     println!(
-        "GATE {}: {short} picks under 0.3 s, {gone} picks gone before their click, {long} waits of 2 s or more",
+        "GATE {}: {short} picks under 0.3 s, {gone} picks gone before their click, {long} waits of 2 s or more, {stood} stands of 2 s or more",
         if failed { "FAIL" } else { "PASS" }
     );
     failed
+}
+
+/// The longest the pointer may stand while it acts a command out with nothing changing, in seconds
+const STAND: f64 = 2.0;
+
+/// How the recorded window draws, as the tester's does: `hz` frames a second at most (AP_HZ, the screen's rate; 30 by
+/// default) and, with AP_REACTIVE=1, only the frames the app asks for (now or after a while) or input wakes, as egui
+/// draws a real window. Its clock runs on every tick all the same.
+struct Pace {
+    hz: f64,
+    reactive: bool,
+    /// Ticks for each frame counted at 30 a second (an agent's pace, the frames saved)
+    per: usize,
+    clock: std::cell::Cell<f64>,
+    /// The clock as the app last saw it, and when the next frame is due
+    wake: Arc<std::sync::Mutex<(f64, f64)>>,
+    /// Input came: the next tick draws
+    poked: std::cell::Cell<bool>,
+    skipped: std::cell::Cell<usize>,
+}
+
+impl Pace {
+    fn from_env() -> Self {
+        let hz = std::env::var("AP_HZ").ok().and_then(|hz| hz.parse::<f64>().ok()).filter(|hz| *hz > 0.0).unwrap_or(1.0 / f64::from(rig::DT));
+        let reactive = std::env::var_os("AP_REACTIVE").is_some();
+        println!("FRAMES {hz} a second{}", if reactive { ", only those asked for" } else { "" });
+        Self {
+            hz,
+            reactive,
+            per: ((hz * f64::from(rig::DT)).round() as usize).max(1),
+            clock: std::cell::Cell::new(0.0),
+            wake: Arc::new(std::sync::Mutex::new((0.0, 0.0))),
+            poked: std::cell::Cell::new(false),
+            skipped: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Hears the app's repaint requests, as a real window's loop does
+    fn listen(&self, ctx: &egui::Context) {
+        let now = ctx.input(|input| input.time);
+        self.clock.set(now);
+        *self.wake.lock().unwrap() = (now, now);
+        if self.reactive {
+            let wake = self.wake.clone();
+            ctx.set_request_repaint_callback(move |info| {
+                let mut wake = wake.lock().unwrap();
+                wake.1 = wake.1.min(wake.0 + info.delay.as_secs_f64());
+            });
+        }
+    }
+
+    /// One tick of the screen: a frame, or in reactive mode one only if it is due (`always` draws every tick)
+    fn tick(&self, h: &mut egui_kittest::Harness<'_, Window>, always: bool) {
+        if !self.reactive {
+            h.step();
+            return;
+        }
+        self.clock.set(self.clock.get() + 1.0 / self.hz);
+        let due = {
+            let mut wake = self.wake.lock().unwrap();
+            wake.0 = self.clock.get();
+            let due = wake.1 <= wake.0 + 1e-9 || self.poked.take() || always;
+            if due {
+                wake.1 = f64::INFINITY;
+            }
+            due
+        };
+        if due {
+            h.input_mut().time = Some(self.clock.get());
+            h.step();
+        } else {
+            self.skipped.set(self.skipped.get() + 1);
+        }
+    }
+
+    fn told(&self, ticks: usize) {
+        if self.reactive {
+            println!("FRAMES {ticks} ticks, {} drawn, {} with nothing asked for", ticks - self.skipped.get(), self.skipped.get());
+        }
+    }
+}
+
+/// Every stand of the pointer while it acts a command out with nothing changing (where it is, the way's step, what it
+/// typed) of [`STAND`] or more, in seconds of the window's clock
+#[derive(Default)]
+struct Stands {
+    now: (Option<String>, f64),
+    all: Vec<(String, f64)>,
+}
+
+impl Stands {
+    /// Once a tick, `dt` seconds after the last
+    fn watch(&mut self, h: &egui_kittest::Harness<'_, Window>, dt: f64, frame: usize) {
+        let acting = pointer::acting(&h.ctx).map(|(id, command, _)| format!("#{id} {command}"));
+        let now = acting.map(|acting| format!("{acting} {:?} {}", pointer::now_at(&h.ctx).0, h.state().0.agent_trace(&h.ctx)));
+        if now.is_some() && now == self.now.0 {
+            self.now.1 += dt;
+        } else {
+            self.end(frame);
+            self.now = (now, 0.0);
+        }
+    }
+
+    fn end(&mut self, frame: usize) {
+        if self.now.1 >= STAND {
+            let what = self.now.0.clone().unwrap_or_default();
+            println!("STAND f{frame:04} {:.2}s {what}", self.now.1);
+            self.all.push((what, self.now.1));
+        }
+        self.now.1 = 0.0;
+    }
 }
 
 /// Each command whose pointer found nothing to go to (it stayed put instead of going somewhere else), and their count:
