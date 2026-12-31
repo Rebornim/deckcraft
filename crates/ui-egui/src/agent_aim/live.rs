@@ -2069,7 +2069,8 @@ fn after_pick(app: &SlideApp, ctx: &Context, live: &Live) -> Option<Pos2> {
 /// command works on, else on the slide, never on whatever came under the pick's menu once it closed
 pub(crate) fn waits_at(app: &SlideApp, ctx: &Context) -> Option<Pos2> {
     let live = app.agent_live.as_ref().filter(|live| live.noroute.is_none() && live.hushed.is_none())?;
-    let i = live.steps.iter().position(|step| !step.done)?;
+    // Every step given, the way ending on a pick: on what the pick worked on, while the command runs
+    let Some(i) = live.steps.iter().position(|step| !step.done) else { return after_pick(app, ctx, live) };
     let last = &live.steps[i.checked_sub(1)?];
     let picked = matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) || live.ringing.is_some_and(|(step, _, _, popup)| step + 1 == i && popup);
     let at = last.rect?.center();
