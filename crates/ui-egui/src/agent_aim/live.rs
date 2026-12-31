@@ -1162,15 +1162,12 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
             out.push(found.or(step.rect).map_or_else(|| Stop::Later(name_of(&step.at)), |rect| Stop::Hop(on_row(ctx, rect))));
         }
     }
-    // A way that ends on a pick over the slide or its thumbnails: once the pick is given, the pointer goes on to what the
-    // command worked on before the answer, never left standing on what shows under the closed menu. Its stop is there
-    // from the start, so the show's stops keep their count; with nowhere to go it takes no time
+    // A way that ends on a pick over the slide or its thumbnails: once the pick is given, the pointer goes on at once to
+    // what the command worked on ([`after_pick`], as what it changed), never left standing on what shows under the
+    // closed menu, while the command runs and answers. Its stop is there from the start, so the show's stops keep their
+    // count, and takes no time
     if picks_last(live) {
-        out.push(if live.steps.iter().all(|step| step.done) {
-            after_pick(app, ctx, live).map_or(Stop::Stay, Stop::Hop)
-        } else {
-            Stop::Later("what the pick worked on".to_owned())
-        });
+        out.push(if live.steps.iter().all(|step| step.done) { Stop::Stay } else { Stop::Later("what the pick worked on".to_owned()) });
     }
     out
 }
@@ -1859,7 +1856,9 @@ fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
 /// one timed as a pick is: true while it still waits
 fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: bool) -> bool {
     let rect = live.steps[i].rect;
-    let quick = match live.steps[i].act {
+    // A click on a field typed in next: the pointer stays on it while it types
+    let stays = live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Here) && matches!(next.act, Do::Type(_) | Do::Key(..)));
+    let quick = !stays && match live.steps[i].act {
         Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
         Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
         _ => false,
