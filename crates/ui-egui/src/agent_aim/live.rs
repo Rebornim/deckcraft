@@ -1504,9 +1504,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
             return true;
         }
         let now = ctx.input(|i| i.time);
-        if matches!(act, Do::Look) {
-            look_lands(app, ctx, live, i, at);
-        }
+        look_lands(app, ctx, live, i, at);
         if now < live.hover_until {
             // The ring starts while what the click closes (a menu, a dialog, a tab's ribbon) still shows under it
             if matches!(act, Do::Click(_)) && live.rung != Some(i) && now >= live.hover_until - RING_LEAD {
@@ -1880,9 +1878,9 @@ fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: boo
     false
 }
 
-/// A look rests once the drawn pointer stands on it, its check beside it from then
+/// A look rests once the drawn pointer stands on it, its check beside it from then; other steps rest as they come
 fn look_lands(app: &SlideApp, ctx: &Context, live: &mut Live, i: usize, at: Pos2) {
-    if live.checked == Some(i) {
+    if live.checked == Some(i) || !matches!(live.steps[i].act, Do::Look) {
         return;
     }
     let now = ctx.input(|input| input.time);
