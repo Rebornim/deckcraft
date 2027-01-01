@@ -95,6 +95,25 @@ impl SlideApp {
         crate::agent_aim::presenting(self)
     }
 
+    /// The slide a slide show presents now, for a recording's check that no agent command but the show's keys moves it
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agent_show_slide(&self) -> Option<usize> {
+        self.show.as_ref().filter(|show| !show.reading).map(|show| show.state.slide)
+    }
+
+    /// What a person may have left open over the editor (a dialog, the command palette, the File screen) and the side
+    /// pane that shows, for a recording's checks; `close` puts the dialog and the palette away first
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn agent_overlays(&mut self, ctx: &egui::Context, close: bool) -> (bool, bool, bool, Option<String>) {
+        if close {
+            if crate::dialogs::top_dialog(ctx).is_some() {
+                crate::dialogs::close_top(ctx);
+            }
+            self.palette_open = false;
+        }
+        (crate::dialogs::top_dialog(ctx).is_some(), self.palette_open, self.backstage_open(), self.ui.pane.clone())
+    }
+
     /// What became of each agent command: done through the window (`ROUTED`), run as it is with no way through the
     /// window yet (`NOROUTE`), run as it is after the way came to another result (`MISMATCH`), or the show's keys.
     #[cfg(not(target_arch = "wasm32"))]

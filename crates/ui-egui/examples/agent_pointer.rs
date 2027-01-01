@@ -790,6 +790,229 @@ fn person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usiz
     }
 }
 
+/// The trick scene's deck: thirty slides, the first with shapes a click cannot take (one behind another, one in a
+/// group), one half off the slide, one turned, and a picture
+struct Trick {
+    big: u64,
+    hid: u64,
+    edge: u64,
+    rot: u64,
+    gb: u64,
+    grp: u64,
+    pic: u64,
+}
+
+fn trick_deck(app: &mut SlideApp) -> Trick {
+    let run = |app: &mut SlideApp, command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
+    let id = |value: serde_json::Value| value["id"].as_u64().unwrap_or(0);
+    run(app, "slide.layout", json!({"layout": "blank"}));
+    let big = id(run(app, "shape.insert", json!({"preset": "rect", "rect": [200.0, 150.0, 400.0, 250.0], "text": "Big"})));
+    let hid = id(run(app, "shape.insert", json!({"preset": "ellipse", "rect": [300.0, 200.0, 80.0, 80.0], "text": "Hid"})));
+    run(app, "arrange.sendToBack", json!({"ids": [hid]}));
+    let edge = id(run(app, "shape.insert", json!({"preset": "rect", "rect": [900.0, 430.0, 120.0, 90.0], "text": "Edge"})));
+    let rot = id(run(app, "shape.insert", json!({"preset": "roundRect", "rect": [40.0, 330.0, 160.0, 60.0], "text": "Rot"})));
+    run(app, "shape.rotate", json!({"deg": 90.0, "ids": [rot]}));
+    let ga = id(run(app, "shape.insert", json!({"preset": "ellipse", "rect": [660.0, 120.0, 70.0, 70.0]})));
+    let gb = id(run(app, "shape.insert", json!({"preset": "ellipse", "rect": [750.0, 120.0, 70.0, 70.0]})));
+    let grp = id(run(app, "arrange.group", json!({"ids": [ga, gb]})));
+    // A picture (no Shape Format tab comes with it): a plain square of colour
+    let mut png = Vec::new();
+    let square = image::RgbaImage::from_pixel(48, 48, image::Rgba([230, 160, 40, 255]));
+    let _ = image::DynamicImage::ImageRgba8(square).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
+    let pic = id(run(app, "insert.picture", json!({"data": base64(&png), "name": "square.png", "rect": [680.0, 300.0, 110.0, 110.0]})));
+    for n in 2..=30 {
+        run(app, "slide.new", json!({"layout": "titleOnly", "title": format!("Filler {n}")}));
+    }
+    run(app, "slide.go", json!({"index": 0}));
+    run(app, "edit.deselect", json!({}));
+    run(app, "view.pane", json!({"pane": "selection"}));
+    Trick { big, hid, edge, rot, gb, grp, pic }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { char::from(ABC[((n >> (18 - 6 * i)) & 63) as usize]) } else { '=' });
+        }
+    }
+    out
+}
+
+/// The trick test's steps (test-harness stress1.py) that the agent pointer got wrong, with what the person left open
+/// at set moments of them ([`trick_person`])
+fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
+    vec![
+        // 0-3: hidden behind Big, inside a group: through the Selection pane
+        ("shape.fill", json!({"color": "#E03131", "ids": [t.hid]})),
+        ("edit.select", json!({"ids": [t.hid]})),
+        ("shape.fill", json!({"color": "#7048E8", "ids": [t.gb]})),
+        ("arrange.ungroup", json!({"ids": [t.grp]})),
+        // 4-9: at 400% the canvas scrolls to the shape; the zoom box gives the keyboard back before the typing
+        ("view.zoom", json!({"percent": 400})),
+        ("shape.fill", json!({"color": "#5C940D", "ids": [t.edge]})),
+        ("text.edit", json!({"id": t.rot, "end": true})),
+        ("text.insert", json!({"text": " far"})),
+        ("text.exit", json!({})),
+        ("view.fit", json!({})),
+        // 10-14: the collapsed ribbon
+        ("view.collapseRibbon", json!({})),
+        ("edit.select", json!({"ids": [t.big]})),
+        ("format.bold", json!({"on": true})),
+        ("shape.line", json!({"color": "#FFFFFF", "width": 3.0, "ids": [t.big]})),
+        ("view.collapseRibbon", json!({})),
+        // 15, 16: a narrow window (the person narrows it first)
+        ("shape.fill", json!({"color": "#364FC7", "ids": [t.big]})),
+        ("arrange.align", json!({"edge": "center", "ids": [t.big]})),
+        // 17: Flip through Arrange, Rotate, Flip Horizontal
+        ("arrange.flipHorizontal", json!({"ids": [t.pic]})),
+        // 18-20: a far slide, one deleted from it, back
+        ("slide.go", json!({"index": 28})),
+        ("slide.delete", json!({"index": 2})),
+        ("slide.go", json!({"index": 0})),
+        // 21, 22: the person's dialog open, then shut
+        ("shape.fill", json!({"color": "#D9480F", "ids": [t.big]})),
+        ("shape.fill", json!({"color": "#2B8A3E", "ids": [t.big]})),
+        // 23: the person's command palette open
+        ("format.italic", json!({"on": true})),
+        // 24-26: Reading view
+        ("view.reading", json!({})),
+        ("shape.fill", json!({"color": "#E8590C", "ids": [t.big]})),
+        ("view.normal", json!({})),
+        // 27-29: a show running, an editor command, the show's end
+        ("show.start", json!({"from": 0})),
+        ("shape.fill", json!({"color": "#1864AB", "ids": [t.big]})),
+        ("show.end", json!({})),
+        // 30: the person's review ended by the agent
+        ("review.endCompare", json!({})),
+        ("slide.inspect", json!({})),
+    ]
+}
+
+/// What the person does in the trick scene, after `replies` answers and `since` frames
+fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usize, did: &mut Vec<usize>) {
+    let mut once = |at: usize| {
+        let first = replies == at && since == 2 && !did.contains(&at);
+        if first {
+            did.push(at);
+        }
+        first
+    };
+    if once(15) {
+        println!("PERSON narrows the window to 1000 x 650");
+        h.set_size(egui::vec2(1000.0, 650.0));
+    }
+    if once(17) {
+        println!("PERSON widens the window again");
+        h.set_size(egui::vec2(1920.0, 1009.0));
+    }
+    if once(21) {
+        println!("PERSON opens Preferences");
+        let _ = h.state_mut().0.run("app.preferences", json!({}));
+    }
+    if once(22) {
+        println!("PERSON closes Preferences");
+        let ctx = h.ctx.clone();
+        let _ = h.state_mut().0.agent_overlays(&ctx, true);
+    }
+    if once(23) {
+        println!("PERSON opens the command palette");
+        let _ = h.state_mut().0.run("app.palette", json!({}));
+    }
+    if once(24) {
+        println!("PERSON closes the command palette");
+        let ctx = h.ctx.clone();
+        let _ = h.state_mut().0.agent_overlays(&ctx, true);
+    }
+    if once(30) {
+        println!("PERSON compares with a copy");
+        let app = &mut h.state_mut().0;
+        let copy = app.session.execute("file.saveBytes", &json!({})).ok().and_then(|reply| reply["data"].as_str().map(str::to_owned));
+        let _ = app.session.execute("slide.new", &json!({"layout": "blank"}));
+        if let Some(data) = copy {
+            let _ = app.run("review.compare", json!({"name": "copy.deckcraft", "data": data}));
+        }
+    }
+}
+
+/// What the trick scene's checks need as each answer comes: the outcomes it added, the slide the show presents, a
+/// dialog or the palette open, the pane, the collapsed ribbon, the editor's slide, and whether Rot has the typing
+struct TrickFacts {
+    outcomes: Vec<&'static str>,
+    show: Option<usize>,
+    dialog: bool,
+    palette: bool,
+    pane: Option<String>,
+    collapsed: bool,
+    slide: Option<u64>,
+    far: bool,
+}
+
+fn trick_facts(h: &mut egui_kittest::Harness<'_, Window>, outcomes: Vec<&'static str>, rot: u64) -> TrickFacts {
+    let ctx = h.ctx.clone();
+    let app = &mut h.state_mut().0;
+    let (dialog, palette, _, pane) = app.agent_overlays(&ctx, false);
+    let state = app.session.active();
+    let slide = state.and_then(|state| state.doc.slides.get(state.selection.slide)).map(|slide| u64::from(slide.id.0));
+    let far = state.is_some_and(|state| {
+        state.doc.slides.iter().flat_map(|slide| slide.shapes.iter()).any(|shape| {
+            u64::from(shape.id.0) == rot
+                && shape
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| text.paragraphs.iter().flat_map(|para| para.runs.iter()).any(|run| run.text.contains("far")))
+        })
+    });
+    TrickFacts { outcomes, show: app.agent_show_slide(), dialog, palette, pane, collapsed: app.ui.ribbon_collapsed, slide, far }
+}
+
+/// The trick scene's checks, each failing before its fix: true when all pass
+fn trick_checks(facts: &[TrickFacts]) -> bool {
+    let at = |i: usize| facts.get(i);
+    let routed = |i: usize| at(i).is_some_and(|f| f.outcomes.contains(&"ROUTED"));
+    let quiet = |i: usize| at(i).is_some_and(|f| f.outcomes.contains(&"QUIET"));
+    let checks = [
+        ("hidden shape's fill acted out through the Selection pane", routed(0)),
+        ("hidden shape selected through the Selection pane", routed(1)),
+        ("grouped circle's fill acted out", routed(2)),
+        ("group's Ungroup acted out", routed(3)),
+        ("at 400% the off-screen shape's fill acted out (the canvas scrolls to it)", routed(5)),
+        ("at 400% the caret put in the off-screen shape", routed(6)),
+        ("at 400% the typing lands in the shape, no MISMATCH", routed(7) && at(7).is_some_and(|f| f.far && !f.outcomes.contains(&"MISMATCH"))),
+        ("collapsed ribbon: Bold acted out", routed(12)),
+        ("collapsed ribbon: Shape Outline acted out", routed(13)),
+        ("collapsed ribbon collapsed again after the way", at(13).is_some_and(|f| f.collapsed)),
+        ("narrow window: Shape Fill reached", routed(15)),
+        ("narrow window: Align Center reached", routed(16)),
+        ("Flip Horizontal through Arrange, Rotate", routed(17)),
+        ("far slide reached in the slide list", routed(18)),
+        ("slide 3 deleted through its thumbnail", routed(19)),
+        (
+            "the editor back on the person's slide after the delete",
+            at(18).zip(at(19)).is_some_and(|(before, after)| before.slide.is_some() && before.slide == after.slide),
+        ),
+        ("a command under the person's dialog is quiet", quiet(21)),
+        ("the person's dialog stays open", at(21).is_some_and(|f| f.dialog)),
+        ("the dialog shut, the next command acted out again", routed(22)),
+        ("a command under the person's palette is quiet, the palette stays", quiet(23) && at(23).is_some_and(|f| f.palette)),
+        ("a command in Reading view is quiet", quiet(25)),
+        ("an editor command during the show is quiet", quiet(28)),
+        (
+            "the presented slide unchanged by the editor command",
+            at(27).zip(at(28)).is_some_and(|(before, after)| before.show.is_some() && before.show == after.show),
+        ),
+        ("End Review closes the Revisions pane", at(30).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
+    ];
+    let mut all = true;
+    for (check, ok) in checks {
+        println!("TRICK {} {check}", if ok { "ok" } else { "FAIL" });
+        all &= ok;
+    }
+    all
+}
+
 /// What the shared-window scene's later checks need from the deck: its slides, the shapes on the current slide, and
 /// whether any shape's text has the agent's typing
 fn deck_facts(app: &SlideApp) -> (usize, usize, bool) {
@@ -810,6 +1033,10 @@ fn main() {
     let tour = std::env::args().nth(2).as_deref() == Some("tour");
     // The person and the agent sharing the window
     let shared = std::env::args().nth(2).as_deref() == Some("shared");
+    // The trick test's hard cases (stress1.py), each with its check
+    let trick = std::env::args().nth(2).as_deref() == Some("trick");
+    let tricked = Arc::new(std::sync::Mutex::new(None));
+    let made_trick = tricked.clone();
     // A part of the tour, `from` to `to` (1-based): the steps before it are run on the deck at once, as it is built
     let part = |n: usize, all: usize| std::env::args().nth(n).and_then(|at| at.parse::<usize>().ok()).unwrap_or(all);
     let (from, to) = (part(3, 1).max(1), part(4, tour_calls().len()));
@@ -872,6 +1099,9 @@ fn main() {
             }
             if shared {
                 app.session.execute("slide.layout", &json!({"layout": "blank"})).ok();
+            }
+            if trick {
+                *made_trick.lock().unwrap() = Some(trick_deck(&mut app));
             }
             if tour {
                 // Steps that name a shape the window made before are left out: the part's own steps name only its own
@@ -966,10 +1196,11 @@ fn main() {
             steps[..first].iter().cloned().chain(warm).chain(steps[first..].iter().cloned()).collect()
         }
         _ if shared => shared_calls(),
+        _ if trick => tricked.lock().unwrap().as_ref().map(trick_calls).unwrap_or_default(),
         _ => old,
     };
     // An agent's pace: the next command a moment after the answer (live, about two seconds from command to command)
-    let gap = if dc6 || tour || shared { 30 * per } else { 0 };
+    let gap = if dc6 || tour || shared || trick { 30 * per } else { 0 };
     let mut session = rig::start(&dir, "engine.execute", "command", calls, false, gap);
     let cell = std::cell::RefCell::new(&mut h);
     let mut frame = 0;
@@ -1020,6 +1251,7 @@ fn main() {
     };
     pace.listen(&cell.borrow().ctx);
     let mut stands = Stands::default();
+    let mut trick_seen: Vec<TrickFacts> = Vec::new();
     session.run(
         || {
             let mut h = cell.borrow_mut();
@@ -1027,6 +1259,9 @@ fn main() {
             if shared {
                 let now = h.state().0.agent_trace(&h.ctx);
                 person(&mut h, replies.get(), since.get(), &now, &mut did);
+            }
+            if trick {
+                trick_person(&mut h, replies.get(), since.get(), &mut did);
             }
             pace.tick(&mut h, shared);
         },
@@ -1067,6 +1302,24 @@ fn main() {
                 for (command, outcome, why) in outcomes.iter().skip(told) {
                     println!("{outcome} {command}: {why}");
                 }
+                if trick {
+                    let added = outcomes.iter().skip(told).map(|(_, outcome, _)| *outcome).collect();
+                    let rot = tricked.lock().unwrap().as_ref().map_or(0, |t| t.rot);
+                    let facts = trick_facts(&mut cell.borrow_mut(), added, rot);
+                    println!(
+                        "TRICKFACTS #{} {:?} show={:?} dialog={} palette={} pane={:?} collapsed={} slide={:?} far={}",
+                        trick_seen.len(),
+                        facts.outcomes,
+                        facts.show,
+                        facts.dialog,
+                        facts.palette,
+                        facts.pane,
+                        facts.collapsed,
+                        facts.slide,
+                        facts.far
+                    );
+                    trick_seen.push(facts);
+                }
                 told = outcomes.len();
             }
             let now = cell.borrow().state().0.session.active().map(|state| Arc::as_ptr(&state.doc) as usize);
@@ -1091,7 +1344,7 @@ fn main() {
             }
             presenting = now_presenting;
             since.set(since.get() + 1);
-            if dc6 || tour || shared {
+            if dc6 || tour || shared || trick {
                 let h = cell.borrow();
                 let now = h.state().0.agent_trace(&h.ctx);
                 if now != trace {
@@ -1175,6 +1428,14 @@ fn main() {
         for (check, ok) in checks {
             println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
         }
+    }
+    // The trick scene's checks decide it, with the show: its quiet commands stand still on purpose
+    if trick {
+        let passed = trick_checks(&trick_seen);
+        if !passed || drawn_on_show > 0 {
+            std::process::exit(3);
+        }
+        return;
     }
     // The shared scene's person stops and holds the agent on purpose: its waits are no fault
     if failed && !shared {
