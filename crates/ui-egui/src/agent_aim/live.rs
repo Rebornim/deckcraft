@@ -1772,6 +1772,20 @@ fn elsewhere(app: &SlideApp, live: &Live) -> bool {
     live.expected.as_ref().is_some_and(|expected| app.session.active().is_some_and(|state| state.selection.slide != expected.slide))
 }
 
+/// The command's own slide when the window went to another by itself on the way and the way has no pane and no drag:
+/// its thumbnail is clicked to go back to it
+fn back_by_thumb(app: &SlideApp, live: &Live) -> Option<usize> {
+    if live.back || app.show.is_some() || !elsewhere(app, live) {
+        return None;
+    }
+    let pane = live.steps.iter().any(|step| matches!(step.at, At::InPane(..)));
+    let drags = live.steps.iter().any(|step| matches!(step.act, Do::DragTo(_)));
+    if pane || drags {
+        return None;
+    }
+    live.expected.as_ref().map(|expected| expected.slide)
+}
+
 /// Whether a click at `at` closes what shows under it (a menu, a dialog, a tab's ribbon, a slide show)
 fn closes(app: &SlideApp, ctx: &Context, place: &At, at: Pos2) -> bool {
     in_popup(ctx, at) || crate::dialogs::top_dialog(ctx).is_some() || matches!(place, At::Tab(_)) || app.show.is_some()
@@ -2201,6 +2215,15 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
     let came = live.failed.is_none() && comes_to(app, &live);
     if !came && live.failed.is_none() && now - since < SETTLE {
         ctx.request_repaint();
+        app.agent_live = Some(live);
+        return;
+    }
+    // The window went to another slide by itself on the way (Find showing its match): the pointer clicks the command's
+    // own slide's thumbnail, so the editor goes back to it as shown, never by itself at the answer
+    if came && let Some(slide) = back_by_thumb(app, &live) {
+        live.steps.push(Step::click(At::Thumb(slide)));
+        live.back = true;
+        live.finished_at = None;
         app.agent_live = Some(live);
         return;
     }
