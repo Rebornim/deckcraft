@@ -371,8 +371,6 @@ pub(crate) struct Live {
     panned: u16,
     /// Frames a window field was made to give the keyboard back to the slide's text before typing there
     unfocused: u8,
-    /// Clicks on the ribbon row's end chevrons the way added to reach controls a narrow window scrolled past
-    chevrons: u8,
 }
 
 impl Live {
@@ -495,8 +493,8 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     app.agent_live = Some(live);
 }
 
-/// The next step's place on the slide is outside the canvas shown (a zoomed-in view): the canvas scrolls towards it, a
-/// part of the way each frame so the scroll is seen, until the place is well inside. Whether it scrolled this frame
+/// The next step's place on the slide is outside the canvas shown (a zoomed-in view): the canvas scrolls to bring it to
+/// the middle, as a scroll bar dragged there would. Whether it scrolled this frame
 fn pan_to_step(app: &mut SlideApp, ctx: &Context, live: &mut Live) -> bool {
     // A place the canvas cannot scroll to (past its margin) is left after a second of trying
     if live.pressed || app.show.is_some() || live.panned >= PAN_FRAMES {
@@ -516,14 +514,12 @@ fn pan_to_step(app: &mut SlideApp, ctx: &Context, live: &mut Live) -> bool {
     }
     let view = app.canvas_view;
     let by = view.to_doc(at) - view.to_doc(canvas.center());
-    app.canvas_view.center += by * if by.hypot() * view.zoom < 40.0 { 1.0 } else { 0.35 };
+    // At once, before the pointer sets out: a stop off the window is one it never goes to
+    app.canvas_view.center += by;
     live.panned += 1;
     ctx.request_repaint();
     true
 }
-
-/// The most clicks a way gives the ribbon row's end chevrons
-const CHEVRONS: u8 = 10;
 
 /// The most frames a way scrolls the canvas towards its places
 const PAN_FRAMES: u16 = 60;
@@ -694,7 +690,6 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
             .map(|id| format!("a dialog the agent did not open covers the window ({id:?})")),
         panned: 0,
         unfocused: 0,
-        chevrons: 0,
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -987,9 +982,12 @@ fn selecting_now(app: &SlideApp, command: &str, params: &Value, always: bool) ->
     for (i, id) in ids.iter().enumerate() {
         // A shape no click on the slide takes (hidden behind another, inside a group): its row in the Selection pane,
         // the pane opened first when it is shut
-        let name = app.session.active().and_then(|state| state.shape(*id)).map(|shape| shape.name.clone());
+        let shape = app.session.active().and_then(|state| state.shape(*id));
+        let name = shape.map(|shape| shape.name.clone());
+        // A group one of whose shapes is selected: a click on it would go on working in the group, on that shape
+        let inside = shape.is_some_and(|shape| shape.children().iter().any(|child| now.contains(&child.id)));
         if here
-            && more::shape_point(app, *id).is_none()
+            && (inside || more::shape_point(app, *id).is_none())
             && let Some(name) = name
         {
             if in_pane {
@@ -1020,8 +1018,17 @@ fn ribbon(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Optio
     let route = plan_route(app, ctx, command, params);
     // Rotate and flip on what the Shape Format tab does not come with (a picture): Home, Arrange, its Rotate submenu,
     // the item
+    let kinds = if named(params).is_empty() { selected(app) } else { named(params) };
+    let shaped = kinds.iter().any(|id| {
+        app.session.active().and_then(|state| state.shape(*id)).is_some_and(|shape| {
+            matches!(
+                shape.kind,
+                deckcraft_model::ShapeKind::Shape | deckcraft_model::ShapeKind::Group { .. } | deckcraft_model::ShapeKind::Connector { .. }
+            )
+        })
+    });
     if let Some(entry) = ROTATE.iter().find(|(id, _)| *id == command).map(|(_, entry)| *entry)
-        && route.opener.as_deref() == Some("Arrange")
+        && (route.opener.as_deref() == Some("Arrange") || !shaped)
     {
         let mut out = selecting(app, command, params);
         out.extend(home_unless(app, &[]));
@@ -2480,30 +2487,6 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
     let now = ctx.input(|input| input.time);
     if live.sought.is_none_or(|(step, _)| step != i) {
         live.sought = Some((i, now));
-    }
-    // A ribbon control a narrow window's row scrolled past: its end chevron is clicked, the row scrolls, and the
-    // control is looked for again
-    let squeezed = matches!(&step.at, At::Named(name, _) if !name.starts_with("Scroll ribbon"));
-    if squeezed
-        && step.rect.is_none()
-        && (i == 0 || live.steps[i - 1].done)
-        && live.chevrons < CHEVRONS
-        && live.sought.is_some_and(|(_, since)| now - since >= 0.4)
-        && crate::dialogs::top_dialog(ctx).is_none()
-        && !craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
-    {
-        let side = ["Scroll ribbon right", "Scroll ribbon left"].into_iter().find(|name| super::chevron_rect(ctx, name).is_some());
-        if let Some(side) = side {
-            live.chevrons += 1;
-            live.steps.insert(i, Step::click(At::Named(side.to_owned(), Find::First)));
-            live.sought = None;
-            live.searching = 0;
-            live.resting = None;
-            live.ready = None;
-            live.arrived = None;
-            pointer::pause(ctx);
-            return Some(true);
-        }
     }
     // A window that drew slowly (a stalled frame, a dialog laying out) is given a few seconds however few frames came
     let waited = live.sought.is_some_and(|(_, since)| now - since >= SEEK);
