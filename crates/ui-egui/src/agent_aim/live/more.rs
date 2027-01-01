@@ -666,7 +666,7 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
                 1 => "Move Section Down",
                 _ => return None,
             };
-            Plan::doc(vec![Step::context(At::Named(section.name.clone(), Find::First)), item(entry)]).map(Plan::lenient)
+            Plan::doc(vec![Step::context(At::Named(section.name.clone(), Find::Header)), item(entry)]).map(Plan::lenient)
         }
         "section.removeAll" => {
             let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
@@ -679,7 +679,7 @@ fn slides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
 
 /// A section's header right-clicked, Rename Section…, the name typed, Rename
 fn rename_section(out: &mut Vec<Step>, now: &str, name: &str) {
-    out.push(Step::context(At::Named(now.to_owned(), Find::First)));
+    out.push(Step::context(At::Named(now.to_owned(), Find::Header)));
     out.push(item("Rename Section…"));
     typed_field(out, At::Field("Name:".to_owned(), Find::Lowest), name, false);
     out.push(lowest("Rename"));

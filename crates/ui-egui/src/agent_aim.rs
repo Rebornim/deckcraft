@@ -149,6 +149,8 @@ enum Find {
     Lowest,
     /// The highest one, never a tab: the ribbon's, not a pane's of the same name
     Highest,
+    /// A list's section heading: its name, past the fold caret at its start
+    Header,
 }
 
 /// A menu, gallery, pane or dialog the pointer opens for a command, and the item it clicks in it
@@ -323,6 +325,11 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
     if how == Find::Highest {
         found.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
     }
+    if how == Find::Header {
+        let row = found.iter().filter(|(rect, ..)| rect.height() < 40.0).max_by(|a, b| a.0.width().total_cmp(&b.0.width()))?.0;
+        let start = row.left() + FOLD_CARET.min(row.width() / 2.0);
+        return Some(Rect::from_x_y_ranges(start..=(start + NAME_SPAN).min(row.right()), row.y_range()));
+    }
     if matches!(how, Find::First | Find::Near(_)) {
         // The item itself, not a row or a panel that carries its name too; in what an opener opened, the one nearest
         // it, not a pane's button of the same name further off
@@ -334,6 +341,11 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
     }
     found.iter().find(|(.., click)| *click).or(found.first()).map(|(rect, ..)| *rect)
 }
+
+/// The width of a section heading's fold caret, before its name
+const FOLD_CARET: f32 = 24.0;
+/// How much of a section heading's name the pointer aims at, from its start
+const NAME_SPAN: f32 = 80.0;
 
 /// The label of the table style option a `table.options` sets
 fn table_option(params: &Value) -> Option<&'static str> {

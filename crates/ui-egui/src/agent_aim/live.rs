@@ -280,6 +280,8 @@ pub(crate) struct Live {
     /// Once the window did its part, the command runs as it is too (a slide show's keys move the show, the command
     /// the document's slide)
     after: bool,
+    /// The way ends with a click back on the slide it started from: a plain click, not the way's pick
+    back: bool,
     /// Frames the pointer rests on a drag's start once pressed
     dwell: u8,
     /// The step ready to be given with the pointer on its place, and since when (input time): it shows a moment first
@@ -577,6 +579,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         check: more::Check::Doc,
         lenient: false,
         after: false,
+        back: false,
         dwell: 0,
         ready: None,
         timed: None,
@@ -703,6 +706,7 @@ fn back_to_slide(live: &mut Live) {
     let pane = live.steps.iter().any(|step| matches!(step.at, At::InPane(..)));
     if away && !drags && !pane {
         live.steps.push(Step::click(At::Thumb(slide)));
+        live.back = true;
     }
 }
 
@@ -1282,6 +1286,10 @@ pub(crate) fn show_key(app: &SlideApp) -> Option<&'static str> {
 /// Frames the window gets after a click or a key before the next step
 const QUIET: u8 = 3;
 
+/// How long the slide a way worked on stays in view before the answer takes the editor back to the command's own, in
+/// seconds
+const WORK_SHOWN: f64 = 0.8;
+
 /// How long a pick shows outlined under the pointer before the window is pointed at it, in seconds of real time
 const OUTLINE: f64 = 0.15;
 /// How long the pointer rests on a menu item, pointed at, before it clicks it, in seconds of real time: with its outline
@@ -1513,7 +1521,8 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
         look_lands(app, ctx, live, i, at);
         if now < live.hover_until {
             // The ring starts while what the click closes (a menu, a dialog, a tab's ribbon) still shows under it
-            if matches!(act, Do::Click(_)) && live.rung != Some(i) && now >= live.hover_until - RING_LEAD {
+            // A click that closes nothing (a toggle, a ribbon button) rings as it is given: one ring, with its change
+            if matches!(act, Do::Click(_)) && live.rung != Some(i) && now >= live.hover_until - RING_LEAD && closes(app, ctx, &live.steps[i].at, at) {
                 pointer::clicked(ctx, at);
                 live.rung = Some(i);
             }
@@ -1758,6 +1767,16 @@ fn steady(ctx: &Context, live: &mut Live) -> bool {
     }
 }
 
+/// Whether the window shows another slide than the command leaves current
+fn elsewhere(app: &SlideApp, live: &Live) -> bool {
+    live.expected.as_ref().is_some_and(|expected| app.session.active().is_some_and(|state| state.selection.slide != expected.slide))
+}
+
+/// Whether a click at `at` closes what shows under it (a menu, a dialog, a tab's ribbon, a slide show)
+fn closes(app: &SlideApp, ctx: &Context, place: &At, at: Pos2) -> bool {
+    in_popup(ctx, at) || crate::dialogs::top_dialog(ctx).is_some() || matches!(place, At::Tab(_)) || app.show.is_some()
+}
+
 /// The longest a look waits for the drawn pointer to stand on it before it rests all the same, in seconds
 const LANDING: f64 = 0.5;
 
@@ -1852,7 +1871,12 @@ fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
     // The pick: a menu's or gallery's item, a dialog's button, the last click: the pointer rests on it, lit, before it
     // clicks it, so the choice shows while its menu is still drawn
     let open = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys) || crate::dialogs::top_dialog(ctx).is_some();
-    let last = live.steps.iter().skip(i + 1).all(|step| step.done);
+    // The click back on the way's own slide is a plain click after the way's work, not its pick
+    let back = live.back && i + 1 == live.steps.len();
+    if back {
+        return false;
+    }
+    let last = live.steps.iter().enumerate().skip(i + 1).all(|(at, step)| step.done || (live.back && at + 1 == live.steps.len()));
     // A click that only opens the way on (a field typed in next, a list whose item is picked next) does not rest:
     // the pick after it does
     // Esc after it only closes what the click left: the click is a pick
@@ -1877,7 +1901,9 @@ fn rests(app: &SlideApp, ctx: &Context, live: &Live, i: usize) -> bool {
 fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: bool) -> bool {
     let rect = live.steps[i].rect;
     // A click on a field typed in next: the pointer stays on it while it types
-    let stays = live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Here) && matches!(next.act, Do::Type(_) | Do::Key(..)));
+    // A button whose click makes the field typed in next (+ Add), or a shape a key works on next, shows first
+    let field = !matches!(live.steps[i].at, At::Named(..) | At::Nth(..) | At::Item(_) | At::Tab(_) | At::Thumb(_) | At::Shape(_));
+    let stays = field && live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Here) && matches!(next.act, Do::Type(_) | Do::Key(..)));
     let quick = !stays && match live.steps[i].act {
         Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
         Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
@@ -2174,6 +2200,13 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
     let since = *live.finished_at.get_or_insert(now);
     let came = live.failed.is_none() && comes_to(app, &live);
     if !came && live.failed.is_none() && now - since < SETTLE {
+        ctx.request_repaint();
+        app.agent_live = Some(live);
+        return;
+    }
+    // The window shows another slide than the command leaves current (a pane's pick applied there): it stays in view a
+    // moment before the answer takes the editor back
+    if came && now - since < WORK_SHOWN && elsewhere(app, &live) {
         ctx.request_repaint();
         app.agent_live = Some(live);
         return;
