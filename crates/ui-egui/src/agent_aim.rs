@@ -287,6 +287,29 @@ fn squash(name: &str) -> String {
 
 /// Where the window drew the control named `name`, as the access tree has it
 fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
+    find_in(ctx, name, how, true)
+}
+
+/// Where the ribbon control named `name` is laid out, shown or not: under the row's end chevron or past it, even past
+/// the window's edge
+fn find_laid(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
+    find_in(ctx, name, how, false)
+}
+
+/// The ribbon row's end chevron to click so the control named `name`, which a narrow window's row hid under or past
+/// it, comes whole into the row: one group a click
+fn squeezed(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
+    let target = find_laid(ctx, name, how)?;
+    ["Scroll ribbon right", "Scroll ribbon left"].into_iter().find_map(|chevron| {
+        let at = chevron_rect(ctx, chevron)?;
+        let band = target.center().y >= at.top() - 8.0 && target.center().y <= at.bottom() + 8.0;
+        let under = if chevron.ends_with("right") { target.right() > at.left() + 0.5 } else { target.left() < at.right() - 0.5 };
+        (band && under).then_some(at)
+    })
+}
+
+/// [`find`], or with `shown` false also a ribbon control the row's end chevrons hide
+fn find_in(ctx: &Context, name: &str, how: Find, shown: bool) -> Option<Rect> {
     let want = squash(name);
     if want.is_empty() {
         return None;
@@ -303,19 +326,22 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
             let click = tree.declares_key(key, craft::ui::runtime::egui::access::Declared::Click);
             Some((rect, tree.role_of(key) == Some(craft::ui::contract::Role::TAB), click))
         })
-        .filter(|(rect, ..)| rect.is_finite() && rect.is_positive() && screen.contains(rect.center()))
+        .filter(|(rect, ..)| {
+            let inside = if shown { screen.contains(rect.center()) } else { screen.y_range().contains(rect.center().y) };
+            rect.is_finite() && rect.is_positive() && inside
+        })
         .collect();
     if how == Find::Tab {
         return found.iter().find(|(_, tab, _)| *tab).map(|(rect, ..)| *rect);
     }
     found.retain(|(_, tab, _)| !tab);
-    // A ribbon control the row scrolled under its end chevrons is not shown: the chevron brings it
-    if !want.starts_with("scroll ribbon") {
+    // A ribbon control the row scrolled under its end chevrons, even in part, is not shown: the chevron brings it
+    if shown && !want.starts_with("scroll ribbon") {
         for (chevron, right) in [("Scroll ribbon right", true), ("Scroll ribbon left", false)] {
             if let Some(at) = chevron_rect(ctx, chevron) {
                 found.retain(|(rect, ..)| {
                     let band = rect.center().y >= at.top() - 8.0 && rect.center().y <= at.bottom() + 8.0;
-                    !band || if right { rect.center().x < at.left() } else { rect.center().x > at.right() }
+                    !band || if right { rect.right() <= at.left() + 0.5 } else { rect.left() >= at.right() - 0.5 }
                 });
             }
         }

@@ -190,6 +190,8 @@ enum At {
     InText(usize, usize),
     /// The table size picker's square for `(rows, columns)`
     Grid(usize, usize),
+    /// The ribbon row's end chevron, while the ribbon control of this name lies under or past it
+    Chevron(String, Find),
 }
 
 /// What a step does there
@@ -224,11 +226,13 @@ struct Step {
     rect: Option<Rect>,
     /// Where a drag ends, kept once it is done
     to: Option<Rect>,
+    /// Passed with nothing given: a chevron the row did not need
+    skipped: bool,
 }
 
 impl Step {
     fn new(at: At, act: Do) -> Self {
-        Self { at, act, done: false, rect: None, to: None }
+        Self { at, act, done: false, rect: None, to: None, skipped: false }
     }
 
     fn click(at: At) -> Self {
@@ -371,6 +375,8 @@ pub(crate) struct Live {
     panned: u16,
     /// Frames a window field was made to give the keyboard back to the slide's text before typing there
     unfocused: u8,
+    /// The chevron step, where its ribbon control lay in the row, and since when (input time): the row's scroll glides
+    row_seen: Option<(usize, Option<Rect>, f64)>,
 }
 
 impl Live {
@@ -470,6 +476,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
             // A menu the agent's last route left open closes before this one starts (one the person opened is a clash)
             craft::ui::runtime::overlay::close_popups(ctx);
         }
+        file_picked(ctx, &mut live);
         app.agent_live = Some(Box::new(live));
     }
     let Some(mut live) = app.agent_live.take() else { return };
@@ -492,6 +499,22 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     }
     app.agent_live = Some(live);
 }
+
+/// The commands whose picture the window takes only from the system's own file dialog
+const FROM_FILE: [&str; 2] = ["insert.picture", "picture.change"];
+
+/// A picture from a file: the window's way opens the system's file dialog, which the agent never drives. The command
+/// runs at once, quietly, with no show
+fn file_picked(ctx: &Context, live: &mut Live) {
+    if FROM_FILE.contains(&live.command.as_str()) && live.hushed.is_none() && live.noroute.as_deref() == Some(NO_WAY) {
+        live.noroute = None;
+        live.hushed = Some("its picture comes from a file the system's file dialog picks, which the agent never drives".to_owned());
+        pointer::quiet(ctx);
+    }
+}
+
+/// Why a command with no way through the window runs as it is
+const NO_WAY: &str = "no way through the window for these values";
 
 /// The next step's place on the slide is outside the canvas shown (a zoomed-in view): the canvas scrolls to bring it to
 /// the middle, as a scroll bar dragged there would. Whether it scrolled this frame
@@ -690,6 +713,7 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
             .map(|id| format!("a dialog the agent did not open covers the window ({id:?})")),
         panned: 0,
         unfocused: 0,
+        row_seen: None,
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -701,9 +725,10 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         more::start(app, ctx, &mut live);
         back_after_delete(&mut live);
         if live.steps.is_empty() && live.noroute.is_none() {
-            live.noroute = Some("no way through the window for these values".to_owned());
+            live.noroute = Some(NO_WAY.to_owned());
         }
         unfold_ribbon(app, &mut live);
+        squeeze(ctx, &mut live);
         pin_made(&mut live);
         return live;
     }
@@ -728,11 +753,100 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         live.steps = steps(app, ctx, kind, &live.command, &live.params, opened.as_ref()).unwrap_or_default();
     }
     if live.steps.is_empty() {
-        live.noroute = Some("no way through the window for these values".to_owned());
+        live.noroute = Some(NO_WAY.to_owned());
     }
     unfold_ribbon(app, &mut live);
+    squeeze(ctx, &mut live);
     pin_made(&mut live);
     live
+}
+
+/// The most chevron clicks a way keeps for each ribbon control: one group a click
+const CHEVRONS: usize = 6;
+/// A window narrower than this may squeeze a tab's row under its end chevrons, in points
+const NARROW: f32 = 1400.0;
+
+/// A narrow window's ribbon row shows only part of its groups, the rest under or past its end chevrons: before each
+/// ribbon control the way clicks, a few chevron steps, each clicked only while the control is still hidden and passed
+/// at once, with nothing given, when it shows. The way's stops are fixed once planned, so they are planned with it
+fn squeeze(ctx: &Context, live: &mut Live) {
+    let chevron = ["Scroll ribbon right", "Scroll ribbon left"].into_iter().any(|name| super::chevron_rect(ctx, name).is_some());
+    if live.noroute.is_some() || (ctx.content_rect().width() >= NARROW && !chevron) {
+        return;
+    }
+    let mut i = 0;
+    while i < live.steps.len() {
+        // Past the ribbon: a menu's items, a dialog's fields
+        if matches!(live.steps[i].at, At::Item(_) | At::Field(..) | At::Choice(_) | At::Check(_) | At::DialogField) {
+            return;
+        }
+        if let At::Named(name, how) = &live.steps[i].at
+            && !name.starts_with("Scroll ribbon")
+        {
+            let slot = Step::click(At::Chevron(name.clone(), *how));
+            for _ in 0..CHEVRONS {
+                live.steps.insert(i, slot.clone());
+            }
+            i += CHEVRONS;
+        }
+        i += 1;
+    }
+}
+
+/// A chevron step's stop: a press only while it is the one being worked, with its control hidden; a stay, taking no
+/// time, once passed or while its control shows whole; else a place to come
+fn chevron_stop(ctx: &Context, step: &Step, current: bool) -> Option<Stop> {
+    let At::Chevron(name, how) = &step.at else { return None };
+    let stop = if step.skipped {
+        Stop::Stay
+    } else if step.done {
+        step.rect.map_or(Stop::Stay, Stop::Press)
+    } else if let Some(rect) = super::squeezed(ctx, name, *how).filter(|_| current) {
+        Stop::Press(rect)
+    } else if super::find_laid(ctx, name, *how).is_some() && super::squeezed(ctx, name, *how).is_none() {
+        Stop::Stay
+    } else {
+        Stop::Later(name_of(&step.at))
+    };
+    Some(stop)
+}
+
+/// How long the row stands still after a chevron's click before the control is looked at again, in seconds
+const ROW_STILL: f64 = 0.15;
+/// How long a chevron step waits for its control to be laid out at all before it is passed, in seconds
+const ROW_ABSENT: f64 = 0.5;
+
+/// A chevron step: clicked while its ribbon control still lies under or past the row's end chevron, once the row stands
+/// still after the chevron clicked before it; passed at once, with the chevron steps after it, with nothing given, once
+/// the control shows whole. True while it waits or once it is passed, false when the chevron is to be clicked as any
+/// step (and for any other step)
+fn chevron_step(ctx: &Context, live: &mut Live, i: usize) -> bool {
+    let At::Chevron(name, how) = &live.steps[i].at else { return false };
+    let (name, how) = (name.clone(), *how);
+    let now = ctx.input(|input| input.time);
+    let laid = super::find_laid(ctx, &name, how);
+    if live.row_seen.is_none_or(|(step, rect, _)| step != i || rect != laid) {
+        live.row_seen = Some((i, laid, now));
+    }
+    let since = live.row_seen.map_or(now, |(.., since)| since);
+    let scrolled = i.checked_sub(1).is_some_and(|b| matches!(live.steps[b].at, At::Chevron(..)) && !live.steps[b].skipped);
+    let wait = match laid {
+        None => ROW_ABSENT,
+        Some(_) if scrolled => ROW_STILL,
+        Some(_) => 0.0,
+    };
+    if now - since < wait {
+        return true;
+    }
+    if laid.is_some() && super::squeezed(ctx, &name, how).is_some() {
+        return false;
+    }
+    for step in live.steps[i..].iter_mut().take_while(|step| matches!(step.at, At::Chevron(..))) {
+        step.done = true;
+        step.skipped = true;
+        step.rect = None;
+    }
+    true
 }
 
 /// The person collapsed the ribbon, which then shows only its tabs: a way through its controls double-clicks a tab to
@@ -1252,6 +1366,7 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         | At::InText(..)
         | At::Grid(..) => more::place(app, ctx, at),
         At::Check(name) => field(ctx, name, Find::First, craft::ui::contract::Role::CHECK_BOX),
+        At::Chevron(name, how) => super::squeezed(ctx, name, *how),
     }
 }
 
@@ -1296,7 +1411,12 @@ pub(crate) fn stops(app: &SlideApp, ctx: &Context) -> Vec<Stop> {
     let mut before = None;
     let mut out = Vec::new();
     let count = live.steps.len();
+    let current = live.steps.iter().position(|step| !step.done);
     for (at, step) in live.steps.iter().enumerate() {
+        if let Some(stop) = chevron_stop(ctx, step, current == Some(at)) {
+            out.push(stop);
+            continue;
+        }
         // A step done stays where it was done: what its click closed or moved is not followed
         let found = if step.done || live.pressed { step.rect } else { place(app, ctx, &step.at, before.or(step.rect), &live.params) };
         let named = matches!(
@@ -1394,6 +1514,7 @@ fn off(ctx: &Context, rect: Rect) -> Pos2 {
 fn name_of(at: &At) -> String {
     match at {
         At::Tab(name) => (*name).to_owned(),
+        At::Chevron(..) => "Scroll ribbon".to_owned(),
         At::Named(name, _) | At::Item(name) | At::Field(name, _) | At::Choice(name) | At::Check(name) | At::InPane(name, _) | At::Nth(name, _) => {
             name.clone()
         }
@@ -1404,9 +1525,18 @@ fn name_of(at: &At) -> String {
 /// The keys the step being worked shows beside the pointer
 pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
     let live = app.agent_live.as_ref()?;
-    // A show's keys are pressed on the show the audience sees: none shows there, only in Presenter View ([`show_key`])
+    // A show's keys are pressed on the show the audience sees: none shows there, only in Presenter View ([`show_key`]).
+    // The key that ended the show shows in the editor a moment once the show is gone
     if live.in_show {
-        return None;
+        if app.show.is_some() || live.steps.iter().any(|step| !step.done) {
+            return None;
+        }
+        let shown = match live.steps.last()?.act {
+            Do::Key(_, _, shown) => shown,
+            Do::Shut => "Esc",
+            _ => return None,
+        };
+        return Some(Keys { text: shown.to_owned(), hold: ENDED_KEY });
     }
     // A route that is only keys, pressed before the pointer asked, still shows them once it is done; a key of a
     // longer route shows only while it is the step being worked, never again on the clicks after it
@@ -1435,6 +1565,9 @@ pub(crate) fn keys(app: &SlideApp) -> Option<Keys> {
         _ => None,
     }
 }
+
+/// How long the key that ended a show stays in the editor once the show is gone, in seconds
+const ENDED_KEY: f64 = 0.5;
 
 /// The key the agent presses on a slide show the audience sees, for Presenter View to show where the audience does not
 pub(crate) fn show_key(app: &SlideApp) -> Option<&'static str> {
@@ -1589,7 +1722,8 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     for step in &mut live.steps {
         if !step.done && !pressed {
             let found = place(app, ctx, &step.at, before.or(step.rect), &live.params);
-            if found.is_some() {
+            // A thumbnail the list scrolled away is not clicked where it was: the list is scrolled back to it
+            if found.is_some() || matches!(step.at, At::Thumb(_) | At::Chevron(..)) {
                 step.rect = found;
             }
             if let Do::DragTo(to) = &step.act
@@ -1619,7 +1753,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     }
     // A tab just clicked: the next control is looked for once its ribbon shows, not on the one before, which may have
     // a button of the same name
-    if tab_pending(app, live, i) {
+    if row_pending(app, ctx, live, i) {
         pointer::pause(ctx);
         ctx.request_repaint();
         return false;
@@ -2019,6 +2153,11 @@ fn picked(ctx: &Context, live: &mut Live, i: usize) {
     live.timings.push(Timing { command: live.command.clone(), step, what: "HOLD", seconds, drawn: live.drawn });
 }
 
+/// Whether step `i` waits for the ribbon's row: its tab just clicked, or the row still scrolling under a chevron step
+fn row_pending(app: &SlideApp, ctx: &Context, live: &mut Live, i: usize) -> bool {
+    tab_pending(app, live, i) || chevron_step(ctx, live, i)
+}
+
 /// Whether the tab step `i` follows was clicked and its ribbon is not shown yet; a few frames at most
 fn tab_pending(app: &SlideApp, live: &mut Live, i: usize) -> bool {
     let Some(At::Tab(name)) = i.checked_sub(1).map(|b| &live.steps[b].at) else { return false };
@@ -2308,16 +2447,16 @@ fn note(app: &mut SlideApp, command: &str, outcome: &'static str, why: &str) {
 }
 
 /// Where the pointer goes once the way is answered: a way whose last click was a pick in a menu, list or gallery that
-/// lay over the slide or its thumbnails leaves the pointer there, as if on what shows there once the menu closed; it
-/// goes to what the command worked on, or the slide's middle. A way on a thumbnail (its own menu) stays.
+/// lay over the thumbnails or the notes leaves the pointer there, as if on what shows there once the menu closed; it
+/// goes to what the command worked on, or the slide's middle. Over the slide it stays where it picked, on the slide that
+/// shows the change: no visit back onto the shape. A way on a thumbnail (its own menu) stays.
 fn after_pick(app: &SlideApp, ctx: &Context, live: &Live) -> Option<Pos2> {
     if !picks_last(live) {
         return None;
     }
     let at = live.steps.last()?.rect?.center();
     let over = |key: &str| pointer::noted(ctx, key).is_some_and(|rect| rect.contains(at));
-    let slide = app.canvas_rect().is_some_and(|canvas| canvas.contains(at));
-    if !(over("thumbs") || over("notes") || slide) {
+    if !(over("thumbs") || over("notes")) {
         return None;
     }
     let on = place(app, ctx, &At::Sel(more::Spot::Centre), None, &live.params).map(|rect| rect.center());

@@ -8,7 +8,7 @@ use egui::{Context, Pos2, Rect, Vec2, ViewportId};
 use serde_json::{Value, json};
 
 use super::super::{Find, find, layout_name, named, on_screen, preset, shape, squash, tab_named, thumb, xfrm};
-use super::{At, Do, Live, Step, dry_run, hex, hex_field, home_unless, number, only, selecting, typed_field};
+use super::{At, Do, Live, NO_WAY, Step, dry_run, hex, hex_field, home_unless, number, only, selecting, typed_field};
 use crate::{SlideApp, ViewMode};
 
 /// What the window's result is checked by: the document, or the window's own state for a command that changes only
@@ -107,7 +107,7 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
 pub(super) fn start(app: &mut SlideApp, ctx: &Context, live: &mut Live) {
     let params = toggled_off(app, &live.command, &live.params).unwrap_or_else(|| live.params.clone());
     let Some(plan) = plan(app, ctx, &live.command, &params) else {
-        live.noroute = Some("no way through the window for these values".to_owned());
+        live.noroute = Some(NO_WAY.to_owned());
         return;
     };
     if matches!(plan.check, Check::Doc) {
@@ -264,8 +264,96 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
         "comment" => comments(app, command, p),
         "guide" => guides(app, command, p),
         "file" => file(app, command, p),
+        "picture" => pictures(app, command, p),
         _ => None,
     }
+}
+
+/// The picture clicked, then the Picture Format tab's control: a menu's item, the styles' More grid, Compress's
+/// resolution and its Compress button. Values no menu item gives have no way here
+fn pictures(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let mut out = selecting(app, command, p);
+    out.extend(tab(app, "Picture Format"));
+    match command {
+        "picture.crop" if only(p, &["left", "top", "right", "bottom"]) => out.extend([click("Crop"), item(crop_entry(p)?)]),
+        "picture.adjust" => {
+            let (opener, entry) = adjust_entry(p)?;
+            out.extend([click(opener), item(entry)]);
+        }
+        "picture.recolor" if only(p, &["preset"]) => {
+            let shown = deckcraft_engine::cmd::recolor::presets().into_iter().find(|(id, _)| Some(id.as_str()) == text("preset"))?.1;
+            out.extend([click("Color"), item(shown)]);
+        }
+        "picture.artisticEffect" if only(p, &["effect"]) => {
+            let effect = text("effect")?;
+            let shown = if effect == "none" { "None" } else { deckcraft_engine::cmd::artistic::EFFECTS.iter().find(|(id, _)| *id == effect)?.1 };
+            out.extend([click("Artistic Effects"), item(shown)]);
+        }
+        "picture.style" if text("style") == Some("none") && only(p, &["style"]) => out.push(click("Reset Style")),
+        "picture.style" if only(p, &["style"]) => {
+            let shown = deckcraft_engine::cmd::picture_style::STYLES.iter().find(|(id, _)| Some(*id) == text("style"))?.1;
+            // The styles' More grid shows them all, the ribbon's row only the first
+            out.extend([Step::click(At::Named("More".to_owned(), Find::Leftmost)), item(shown)]);
+        }
+        "picture.reset" if only(p, &[]) => out.push(Step::click(At::Named("Reset Picture".to_owned(), Find::Highest))),
+        "picture.removeBackground" if only(p, &["tolerance"]) => {
+            let entry = [(20.0, "Remove Background"), (35.0, "Remove More (looser)"), (10.0, "Remove Less (tighter)")]
+                .into_iter()
+                .find(|(at, _)| (at - p.get("tolerance").and_then(Value::as_f64).unwrap_or(20.0)).abs() < 1e-6)?
+                .1;
+            out.extend([click("Remove Background"), item(entry)]);
+        }
+        // Compress's box as it opens (this picture only, cropped areas deleted): its resolution picked, then Compress
+        "picture.compress" if only(p, &["ppi", "deleteCropped", "all"]) => {
+            out.extend([click("Compress Pictures"), click(compress_entry(p)?), click("Compress")]);
+        }
+        _ => return None,
+    }
+    Plan::doc(out)
+}
+
+/// The Crop menu's item for the same crop on every side
+fn crop_entry(p: &Value) -> Option<&'static str> {
+    let sides: Vec<f64> = ["left", "top", "right", "bottom"].into_iter().map(|side| p.get(side).and_then(Value::as_f64)).collect::<Option<_>>()?;
+    let first = *sides.first()?;
+    if sides.iter().any(|side| (side - first).abs() > 1e-6) {
+        return None;
+    }
+    [(0.1, "Crop 10% each side"), (0.2, "Crop 20% each side"), (0.0, "Reset Crop")].into_iter().find(|(at, _)| (at - first).abs() < 1e-6).map(|(_, entry)| entry)
+}
+
+/// The menu and its item for one picture adjustment its list has: Corrections, Color's saturation, Transparency
+fn adjust_entry(p: &Value) -> Option<(&'static str, String)> {
+    let keys: Vec<&String> = p.as_object()?.keys().filter(|key| !["id", "ids"].contains(&key.as_str())).collect();
+    let [key] = keys.as_slice() else { return None };
+    let at = p.get(key.as_str())?.as_f64()?;
+    let listed = |list: &[f64]| list.iter().any(|shown| (shown - at).abs() < 1e-6);
+    let percent = (at * 100.0).round() as i32;
+    let corrections = [-0.4, -0.2, 0.0, 0.2, 0.4];
+    match key.as_str() {
+        "brightness" if listed(&corrections) => Some(("Corrections", format!("Brightness {percent:+}%"))),
+        "contrast" if listed(&corrections) => Some(("Corrections", format!("Contrast {percent:+}%"))),
+        "saturation" if listed(&[0.0, 0.33, 0.66, 1.0, 1.5, 2.0, 3.0]) => Some(("Color", format!("Saturation {percent}%"))),
+        "transparency" if listed(&[0.0, 0.15, 0.3, 0.5, 0.65, 0.8, 0.95]) => Some(("Transparency", format!("{percent}%"))),
+        _ => None,
+    }
+}
+
+/// Compress's resolution, when the rest of the values are as its box opens
+fn compress_entry(p: &Value) -> Option<&'static str> {
+    let flag = |key: &str| p.get(key).and_then(Value::as_bool);
+    if flag("deleteCropped") == Some(false) || flag("all") == Some(true) {
+        return None;
+    }
+    let rows = [
+        (330, "HD (330 ppi): good quality for high-definition displays"),
+        (220, "Print (220 ppi): excellent quality on most printers and screens"),
+        (150, "Web (150 ppi): good for web pages and projectors"),
+        (96, "E-mail (96 ppi): minimise document size for sharing"),
+    ];
+    let ppi = p.get("ppi").and_then(Value::as_u64).unwrap_or(220);
+    rows.into_iter().find(|(at, _)| *at == ppi).map(|(_, entry)| entry)
 }
 
 /// File, New, and the theme's tile (or the blank one)

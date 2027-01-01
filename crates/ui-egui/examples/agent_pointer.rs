@@ -797,9 +797,12 @@ struct Trick {
     hid: u64,
     edge: u64,
     rot: u64,
+    ga: u64,
     gb: u64,
     grp: u64,
     pic: u64,
+    /// The picture's bytes, base64: what the insert and change of a picture from a file give
+    png: String,
 }
 
 fn trick_deck(app: &mut SlideApp) -> Trick {
@@ -826,7 +829,7 @@ fn trick_deck(app: &mut SlideApp) -> Trick {
     run(app, "slide.go", json!({"index": 0}));
     run(app, "edit.deselect", json!({}));
     run(app, "view.pane", json!({"pane": "selection"}));
-    Trick { big, hid, edge, rot, gb, grp, pic }
+    Trick { big, hid, edge, rot, ga, gb, grp, pic, png: base64(&png) }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -887,6 +890,22 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         ("show.end", json!({})),
         // 30: the person's review ended by the agent
         ("review.endCompare", json!({})),
+        // 31-38: the picture through the Picture Format tab's menus, gallery and Compress box
+        ("picture.crop", json!({"left": 0.1, "top": 0.1, "right": 0.1, "bottom": 0.1, "ids": [t.pic]})),
+        ("picture.adjust", json!({"brightness": 0.2, "ids": [t.pic]})),
+        ("picture.recolor", json!({"preset": "sepia", "ids": [t.pic]})),
+        ("picture.style", json!({"style": "softEdgeOval", "ids": [t.pic]})),
+        ("picture.artisticEffect", json!({"effect": "artisticPencilGrayscale", "ids": [t.pic]})),
+        ("picture.reset", json!({"ids": [t.pic]})),
+        ("picture.removeBackground", json!({"tolerance": 20, "ids": [t.pic]})),
+        ("picture.compress", json!({"ppi": 150, "ids": [t.pic]})),
+        // 39, 40: a picture from a file: the system's file dialog picks it, never driven
+        ("insert.picture", json!({"data": t.png, "name": "sun.png", "rect": [80.0, 80.0, 120.0, 120.0]})),
+        ("picture.change", json!({"data": t.png, "name": "triangle.png", "ids": [t.pic]})),
+        // 41: a colour clicked in the picture (not acted out yet)
+        ("picture.transparentColor", json!({"color": "#FFFFFF", "ids": [t.pic]})),
+        // 42: the ungrouped circles grouped again
+        ("arrange.group", json!({"ids": [t.ga, t.gb]})),
         ("slide.inspect", json!({})),
     ]
 }
@@ -1004,9 +1023,21 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
             at(27).zip(at(28)).is_some_and(|(before, after)| before.show.is_some() && before.show == after.show),
         ),
         ("End Review closes the Revisions pane", at(30).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
+        ("picture: Crop 10% each side acted out", routed(31)),
+        ("picture: Corrections, Brightness +20% acted out", routed(32)),
+        ("picture: Color, Sepia acted out", routed(33)),
+        ("picture: Picture Styles, Soft Edge Oval acted out", routed(34)),
+        ("picture: Artistic Effects, Pencil Grayscale acted out", routed(35)),
+        ("picture: Reset Picture acted out", routed(36)),
+        ("picture: Remove Background acted out", routed(37)),
+        ("picture: Compress Pictures, Web (150 ppi) acted out", routed(38)),
+        ("picture from a file: insert quiet, no file dialog driven", quiet(39)),
+        ("picture from a file: change quiet, no file dialog driven", quiet(40)),
+        ("picture: Set Transparent Color acted out", routed(41)),
+        ("the ungrouped circles grouped again through the ribbon", routed(42)),
     ];
-    // Not fixed yet: a narrow window's row scrolled past its controls (their chevron is not clicked), told apart
-    let open = ["narrow window: Shape Fill reached", "narrow window: Align Center reached"];
+    // Not fixed yet, told apart: a colour clicked in the picture is not acted out
+    let open = ["picture: Set Transparent Color acted out"];
     let mut all = true;
     for (check, ok) in checks {
         let known = open.contains(&check);
@@ -1435,7 +1466,7 @@ fn main() {
     // The trick scene's checks decide it, with the show: its quiet commands stand still on purpose
     if trick {
         let passed = trick_checks(&trick_seen);
-        if !passed || drawn_on_show > 0 {
+        if !passed || failed {
             std::process::exit(3);
         }
         return;
