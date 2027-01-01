@@ -367,6 +367,12 @@ pub(crate) struct Live {
     outlined: Option<(usize, f64)>,
     /// A dialog the agent did not open was up as the way started: why the way is not tried under it
     foreign: Option<String>,
+    /// Frames the canvas was scrolled towards the way's places
+    panned: u16,
+    /// Frames a window field was made to give the keyboard back to the slide's text before typing there
+    unfocused: u8,
+    /// Clicks on the ribbon row's end chevrons the way added to reach controls a narrow window scrolled past
+    chevrons: u8,
 }
 
 impl Live {
@@ -458,7 +464,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
         keys_on_shape(app, &mut live);
         // Before each show: a command whose clicks would break what the person is doing runs at once, quietly
         if live.noroute.is_none()
-            && let Some(why) = shared::clash(app, ctx, &live)
+            && let Some(why) = shared::clash(app, ctx, &live).or_else(|| covered(app, ctx, &live))
         {
             live.hushed = Some(why);
             pointer::quiet(ctx);
@@ -472,7 +478,10 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
     if std::mem::take(&mut live.hold) {
         pointer::pause(ctx);
     }
-    if live.noroute.is_none() && live.hushed.is_none() && step(app, ctx, &mut live) {
+    let panning = live.noroute.is_none() && live.hushed.is_none() && pan_to_step(app, ctx, &mut live);
+    if panning {
+        pointer::pause(ctx);
+    } else if live.noroute.is_none() && live.hushed.is_none() && step(app, ctx, &mut live) {
         live.stall = None;
         app.hold_agent_scope();
     }
@@ -484,6 +493,63 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
         app.agent_after = after_pick(app, ctx, &live);
     }
     app.agent_live = Some(live);
+}
+
+/// The next step's place on the slide is outside the canvas shown (a zoomed-in view): the canvas scrolls towards it, a
+/// part of the way each frame so the scroll is seen, until the place is well inside. Whether it scrolled this frame
+fn pan_to_step(app: &mut SlideApp, ctx: &Context, live: &mut Live) -> bool {
+    // A place the canvas cannot scroll to (past its margin) is left after a second of trying
+    if live.pressed || app.show.is_some() || live.panned >= PAN_FRAMES {
+        return false;
+    }
+    let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
+    let step = &live.steps[i];
+    if !matches!(step.at, At::Shape(_) | At::Cell(..) | At::Sel(_) | At::Made(..) | At::Caret) {
+        return false;
+    }
+    let before = i.checked_sub(1).and_then(|b| live.steps[b].rect);
+    let (Some(canvas), Some(at)) = (app.canvas_rect(), place(app, ctx, &step.at, before, &live.params).map(|rect| rect.center())) else {
+        return false;
+    };
+    if !at.is_finite() || canvas.shrink(24.0).contains(at) {
+        return false;
+    }
+    let view = app.canvas_view;
+    let by = view.to_doc(at) - view.to_doc(canvas.center());
+    app.canvas_view.center += by * if by.hypot() * view.zoom < 40.0 { 1.0 } else { 0.35 };
+    live.panned += 1;
+    ctx.request_repaint();
+    true
+}
+
+/// The most clicks a way gives the ribbon row's end chevrons
+const CHEVRONS: u8 = 10;
+
+/// The most frames a way scrolls the canvas towards its places
+const PAN_FRAMES: u16 = 60;
+
+/// What covers the editor a way would click in, when the way did not open it: a running slide show (no input of the
+/// agent's ever reaches the show, only its own keys), a modal dialog, the command palette, the File screen or Reading
+/// view. The command is done at once, without its show, and what covers the editor stays as it is. Checked per
+/// command: once it is gone the next command is shown again
+fn covered(app: &SlideApp, ctx: &Context, live: &Live) -> Option<String> {
+    let clicks = live.steps.iter().any(|step| !matches!(step.act, Do::Key(..) | Do::Shut));
+    let command = live.command.as_str();
+    if live.in_show && clicks {
+        return Some("a slide show is running: the editor command gets no input, the show stays as it is".to_owned());
+    }
+    if live.foreign.is_some() && crate::dialogs::modal_open(ctx) {
+        return live.foreign.clone();
+    }
+    if app.palette_open && command != "app.palette" {
+        return Some("the command palette covers the window".to_owned());
+    }
+    if app.backstage_open() && !command.starts_with("file.") && command != "app.backstage" {
+        return Some("the File screen covers the window".to_owned());
+    }
+    let reading = app.show.as_ref().is_some_and(|show| show.reading);
+    let for_view = command.starts_with("view.") || command.starts_with("show.") || matches!(command, "slide.next" | "slide.previous");
+    (reading && clicks && !for_view).then(|| "Reading view covers the editor".to_owned())
 }
 
 /// A click's ring shows only while what it clicked does: once that is gone (a menu closed, the ribbon changed, a view
@@ -626,6 +692,9 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
         foreign: crate::dialogs::top_dialog(ctx)
             .filter(|_| !crate::dialogs::update_prompt_open(ctx))
             .map(|id| format!("a dialog the agent did not open covers the window ({id:?})")),
+        panned: 0,
+        unfocused: 0,
+        chevrons: 0,
     };
     let kind = if more::first(&live.command, &live.params) {
         Kind::More
@@ -635,9 +704,11 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
     live.selects = kind == Kind::Select;
     if kind == Kind::More {
         more::start(app, ctx, &mut live);
+        back_after_delete(&mut live);
         if live.steps.is_empty() && live.noroute.is_none() {
             live.noroute = Some("no way through the window for these values".to_owned());
         }
+        unfold_ribbon(app, &mut live);
         pin_made(&mut live);
         return live;
     }
@@ -664,8 +735,49 @@ fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: 
     if live.steps.is_empty() {
         live.noroute = Some("no way through the window for these values".to_owned());
     }
+    unfold_ribbon(app, &mut live);
     pin_made(&mut live);
     live
+}
+
+/// The person collapsed the ribbon, which then shows only its tabs: a way through its controls double-clicks a tab to
+/// open it first, and double-clicks it again at the end, so the person's ribbon is collapsed as they left it
+fn unfold_ribbon(app: &SlideApp, live: &mut Live) {
+    if !app.ui.ribbon_collapsed || live.noroute.is_some() || matches!(live.command.as_str(), "view.collapseRibbon" | "view.tab") {
+        return;
+    }
+    let ribbon = |step: &Step| matches!(step.at, At::Tab(_) | At::Named(..));
+    let Some(first) = live.steps.iter().position(ribbon) else { return };
+    let tab = match live.steps[first].at {
+        At::Tab(name) => Some(name),
+        _ => tab_named(&app.ui.tab).map(|(_, name)| name),
+    };
+    let Some(tab) = tab else { return };
+    live.steps.insert(first, Step::new(At::Tab(tab), Do::Double));
+    if matches!(live.steps.get(first + 1).map(|step| &step.at), Some(At::Tab(name)) if *name == tab) {
+        live.steps.remove(first + 1);
+    }
+    let last = live.steps.iter().rev().find_map(|step| if let At::Tab(name) = step.at { Some(name) } else { None }).unwrap_or(tab);
+    live.steps.push(Step::new(At::Tab(last), Do::Double));
+}
+
+/// Slides deleted on the way to them from another slide, the person's: the pointer clicks that slide's thumbnail last,
+/// so the editor goes back to where the person was, as shown, and the command leaves it there
+fn back_after_delete(live: &mut Live) {
+    if live.command != "slide.delete" || live.noroute.is_some() {
+        return;
+    }
+    let Some(expected) = live.expected.as_mut() else { return };
+    let was = expected.before.selection.slide;
+    let before = &expected.before.doc.slides;
+    let (Some(was_id), Some(now)) = (before.get(was).map(|slide| slide.id), Some(&expected.doc.slides)) else { return };
+    let Some(back) = now.iter().position(|slide| slide.id == was_id) else { return };
+    if back == expected.slide || !live.steps.iter().any(|step| matches!(step.at, At::Thumb(at) if at != was)) {
+        return;
+    }
+    expected.slide = back;
+    expected.shapes.clear();
+    live.steps.push(Step::click(At::Thumb(back)));
 }
 
 /// Find's dialog shows its first match: on another slide than the command's own, the window goes there on the way
@@ -806,7 +918,8 @@ fn steps(app: &SlideApp, ctx: &Context, kind: Kind, command: &str, params: &Valu
         Kind::Type => typing(app, params),
         Kind::Thumb => {
             let index = params.get("index").and_then(Value::as_u64)? as usize;
-            thumb(app, ctx, Some(index))?;
+            // A thumbnail the list does not show is scrolled to on the way
+            (index < app.session.active()?.doc.slides.len()).then_some(())?;
             Some(vec![Step::click(At::Thumb(index))])
         }
         Kind::Select => only(params, &[]).then(|| selecting_now(app, command, params, true)).filter(|steps| !steps.is_empty()),
@@ -868,7 +981,28 @@ fn selecting_now(app: &SlideApp, command: &str, params: &Value, always: bool) ->
         .map(|slide| Step::click(At::Thumb(slide)))
         .into_iter()
         .collect();
-    out.extend(ids.iter().enumerate().map(|(i, id)| Step::new(At::Shape(*id), Do::Click(if i == 0 { Mods::default() } else { shift }))));
+    let here = out.is_empty();
+    let ctrl = Mods { cmd: true, ..Mods::default() };
+    let mut in_pane = false;
+    for (i, id) in ids.iter().enumerate() {
+        // A shape no click on the slide takes (hidden behind another, inside a group): its row in the Selection pane,
+        // the pane opened first when it is shut
+        let name = app.session.active().and_then(|state| state.shape(*id)).map(|shape| shape.name.clone());
+        if here
+            && more::shape_point(app, *id).is_none()
+            && let Some(name) = name
+        {
+            if in_pane {
+                out.push(Step::new(At::InPane(name, 0), Do::Click(ctrl)));
+                continue;
+            }
+            if more::pane_row(app, &mut out, name, if i == 0 { Mods::default() } else { ctrl }).is_some() {
+                in_pane = true;
+                continue;
+            }
+        }
+        out.push(Step::new(At::Shape(*id), Do::Click(if i == 0 { Mods::default() } else { shift })));
+    }
     out
 }
 
@@ -884,6 +1018,18 @@ fn ribbon(app: &SlideApp, ctx: &Context, command: &str, params: &Value) -> Optio
         return Some(arrange(app, command, params, item));
     }
     let route = plan_route(app, ctx, command, params);
+    // Rotate and flip on what the Shape Format tab does not come with (a picture): Home, Arrange, its Rotate submenu,
+    // the item
+    if let Some(entry) = ROTATE.iter().find(|(id, _)| *id == command).map(|(_, entry)| *entry)
+        && route.opener.as_deref() == Some("Arrange")
+    {
+        let mut out = selecting(app, command, params);
+        out.extend(home_unless(app, &[]));
+        out.push(Step::click(At::Named("Arrange".to_owned(), Find::First)));
+        out.push(Step::new(At::Item("Rotate".to_owned()), Do::Look));
+        out.push(Step::click(At::Item(entry.to_owned())));
+        return Some(out);
+    }
     if route.dialog || (route.opener.is_none() && route.item.is_none()) {
         return None;
     }
@@ -905,6 +1051,14 @@ const ARRANGE: [(&str, &str); 6] = [
     ("arrange.sendBackward", "Send Backward"),
     ("arrange.sendToBack", "Send to Back"),
     ("arrange.ungroup", "Ungroup"),
+];
+
+/// The rotate and flip commands, by their item in the Arrange menu's Rotate submenu
+const ROTATE: [(&str, &str); 4] = [
+    ("arrange.flipHorizontal", "Flip Horizontal"),
+    ("arrange.flipVertical", "Flip Vertical"),
+    ("arrange.rotateLeft", "Rotate Left 90°"),
+    ("arrange.rotateRight", "Rotate Right 90°"),
 ];
 
 /// Home, Arrange, the item: the same menu at every window width, where the Shape Format tab's Arrange group folds
@@ -1442,7 +1596,7 @@ fn step(app: &SlideApp, ctx: &Context, live: &mut Live) -> bool {
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return false };
     // A dialog the agent did not open covers what the way clicks: never waited out, the command runs as it is at once
     if live.failed.is_none()
-        && crate::dialogs::top_dialog(ctx).is_some()
+        && crate::dialogs::modal_open(ctx)
         && let Some(why) = live.foreign.clone()
     {
         give_up(live, why);
@@ -1910,11 +2064,12 @@ fn shows_first(ctx: &Context, live: &mut Live, i: usize, rests: bool, still: boo
     // A button whose click makes the field typed in next (+ Add), or a shape a key works on next, shows first
     let field = !matches!(live.steps[i].at, At::Named(..) | At::Nth(..) | At::Item(_) | At::Tab(_) | At::Thumb(_) | At::Shape(_));
     let stays = field && live.steps.get(i + 1).is_some_and(|next| matches!(next.at, At::Here) && matches!(next.act, Do::Type(_) | Do::Key(..)));
-    let quick = !stays && match live.steps[i].act {
-        Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
-        Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
-        _ => false,
-    };
+    let quick = !stays
+        && match live.steps[i].act {
+            Do::Click(_) | Do::Double | Do::Triple | Do::Context => !rests && rect.and_then(|rect| on_it(ctx, rect, still)).is_some(),
+            Do::Key(..) => matches!(live.steps[i].at, At::Shape(_)) && rect.is_some_and(|rect| landed(ctx, rect.center())),
+            _ => false,
+        };
     if !quick {
         return false;
     }
@@ -2040,6 +2195,18 @@ fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: 
         return;
     }
     live.next_char = now + TYPE_PACE;
+    // Text typed at the slide's caret goes only there: a window field that kept the keyboard (the zoom box a way typed
+    // in before) gives it up first, and the typing starts the frame after
+    if matches!(live.steps[i].at, At::Caret) && live.typed == 0 && live.unfocused < 30 && field_has_keys(ctx) {
+        live.unfocused += 1;
+        ctx.memory_mut(|memory| {
+            if let Some(id) = memory.focused() {
+                memory.surrender_focus(id);
+            }
+        });
+        ctx.request_repaint();
+        return;
+    }
     // In an open menu (a colour's hex box) one letter typed alone is taken as the menu's mnemonic: two characters go
     // at a time there, which no mnemonic takes
     let in_menu = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
@@ -2079,6 +2246,12 @@ fn type_next(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize, text: 
             live.shown_until = ctx.input(|input| input.time) + SHOWN;
         }
     }
+}
+
+/// Whether a text field of the window's own (a box in a bar), not the slide's text, has the keyboard: the slide's text
+/// is not hosted while it does, and typing would go nowhere
+fn field_has_keys(ctx: &Context) -> bool {
+    craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|record| record.stop.text && !record.stop.keys.is_document_editor())
 }
 
 /// Takes a request the pointer has done its part of: a command done through the window is answered once the window's
@@ -2151,12 +2324,22 @@ pub(crate) fn waits_at(app: &SlideApp, ctx: &Context) -> Option<Pos2> {
     // Every step given, the way ending on a pick: on what the pick worked on, while the command runs
     let Some(i) = live.steps.iter().position(|step| !step.done) else { return after_pick(app, ctx, live) };
     let last = &live.steps[i.checked_sub(1)?];
-    let picked = matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) || live.ringing.is_some_and(|(step, _, _, popup)| step + 1 == i && popup);
+    let picked =
+        matches!(last.at, At::Item(_) | At::Nth(..) | At::Grid(..)) || live.ringing.is_some_and(|(step, _, _, popup)| step + 1 == i && popup);
     let at = last.rect?.center();
     // Only for a step on the slide: one in the window's controls (a pane's field, a dialog's box) comes where it comes
     let ui = matches!(
         live.steps[i].at,
-        At::Tab(_) | At::Named(..) | At::Item(_) | At::Field(..) | At::Choice(_) | At::Check(_) | At::InPane(..) | At::Nth(..) | At::DialogField | At::Here
+        At::Tab(_)
+            | At::Named(..)
+            | At::Item(_)
+            | At::Field(..)
+            | At::Choice(_)
+            | At::Check(_)
+            | At::InPane(..)
+            | At::Nth(..)
+            | At::DialogField
+            | At::Here
     );
     if ui || !matches!(last.act, Do::Click(_)) || !picked || in_popup(ctx, at) {
         return None;
@@ -2270,12 +2453,22 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
     {
         live.searching += 1;
         if live.searching.is_multiple_of(6) {
-            let shown = app.session.active().and_then(|state| (0..state.doc.slides.len()).find(|at| thumb(app, ctx, Some(*at)).is_some()));
-            let up = shown.is_some_and(|first| index < first);
+            let count = app.session.active().map_or(0, |state| state.doc.slides.len());
+            let shown: Vec<(usize, Rect)> = (0..count).filter_map(|at| thumb(app, ctx, Some(at)).map(|rect| (at, rect))).collect();
+            let up = shown.first().is_some_and(|(first, _)| index < *first);
+            // The list scrolls by as many tiles as lie between, a screenful at most a step, so a far slide comes in a
+            // few steps, each seen
+            let tile = match shown.as_slice() {
+                [(a, ra), .., (b, rb)] if b > a => (rb.center().y - ra.center().y) / (*b - *a) as f32,
+                _ => 120.0,
+            };
+            let away =
+                shown.first().zip(shown.last()).map_or(1, |((first, _), (last, _))| if up { first - index } else { index.saturating_sub(*last) });
+            let by = (tile * away.max(1) as f32).min(list.height() * 0.8).max(120.0);
             host.inject_wheel(
                 ViewportId::ROOT,
                 list.center(),
-                Vec2::new(0.0, if up { 120.0 } else { -120.0 }),
+                Vec2::new(0.0, if up { by } else { -by }),
                 egui::MouseWheelUnit::Point,
                 Mods::default(),
             );
@@ -2287,6 +2480,30 @@ fn search(app: &SlideApp, ctx: &Context, host: &WindowHost, live: &mut Live, i: 
     let now = ctx.input(|input| input.time);
     if live.sought.is_none_or(|(step, _)| step != i) {
         live.sought = Some((i, now));
+    }
+    // A ribbon control a narrow window's row scrolled past: its end chevron is clicked, the row scrolls, and the
+    // control is looked for again
+    let squeezed = matches!(&step.at, At::Named(name, _) if !name.starts_with("Scroll ribbon"));
+    if squeezed
+        && step.rect.is_none()
+        && (i == 0 || live.steps[i - 1].done)
+        && live.chevrons < CHEVRONS
+        && live.sought.is_some_and(|(_, since)| now - since >= 0.4)
+        && crate::dialogs::top_dialog(ctx).is_none()
+        && !craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys)
+    {
+        let side = ["Scroll ribbon right", "Scroll ribbon left"].into_iter().find(|name| super::chevron_rect(ctx, name).is_some());
+        if let Some(side) = side {
+            live.chevrons += 1;
+            live.steps.insert(i, Step::click(At::Named(side.to_owned(), Find::First)));
+            live.sought = None;
+            live.searching = 0;
+            live.resting = None;
+            live.ready = None;
+            live.arrived = None;
+            pointer::pause(ctx);
+            return Some(true);
+        }
     }
     // A window that drew slowly (a stalled frame, a dialog laying out) is given a few seconds however few frames came
     let waited = live.sought.is_some_and(|(_, since)| now - since >= SEEK);

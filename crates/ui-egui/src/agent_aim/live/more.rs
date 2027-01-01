@@ -1210,7 +1210,7 @@ fn submenu(out: &mut Vec<Step>, opener: &str, row: &str, entry: &str, stays: boo
 }
 
 /// The selection pane's row of a shape, the pane opened first
-fn pane_row(app: &SlideApp, out: &mut Vec<Step>, name: String, mods: Mods) -> Option<()> {
+pub(super) fn pane_row(app: &SlideApp, out: &mut Vec<Step>, name: String, mods: Mods) -> Option<()> {
     open_pane(app, out, "selection")?;
     out.push(Step::new(At::InPane(name, 0), Do::Click(mods)));
     Some(())
@@ -2147,7 +2147,11 @@ fn charts(app: &SlideApp, command: &str, p: &Value, mut out: Vec<Step>) -> Optio
                     out.extend([click("Chart Elements"), item("Legend"), item(row)]);
                 } else {
                     // Already as asked: its row pointed at in the open submenu, its check beside the pointer
-                    out.extend([click("Chart Elements"), Step::new(At::Item("Legend".to_owned()), Do::Look), Step::new(At::Item(row.to_owned()), Do::Look)]);
+                    out.extend([
+                        click("Chart Elements"),
+                        Step::new(At::Item("Legend".to_owned()), Do::Look),
+                        Step::new(At::Item(row.to_owned()), Do::Look),
+                    ]);
                 }
             }
             for (name, row, now) in [("dataLabels", "Data Labels", chart.data_labels), ("gridlines", "Gridlines", chart.gridlines)] {
@@ -2811,8 +2815,7 @@ fn sheet(out: &mut Vec<Step>, chart: &deckcraft_model::chart::Chart, p: &Value) 
     // Rows and series taken in turn: each click moves the buttons as the dialog grows, and the pointer goes to each
     // button anew, not twice onto a place that moved under it
     let row_steps: Vec<&str> = (rows..want.len()).map(|_| "+ Row").chain((want.len()..rows).map(|_| "Remove Row")).collect();
-    let series_steps: Vec<&str> =
-        (cols..want[0].len()).map(|_| "+ Series").chain((want[0].len()..cols).map(|_| "Remove Series")).collect();
+    let series_steps: Vec<&str> = (cols..want[0].len()).map(|_| "+ Series").chain((want[0].len()..cols).map(|_| "Remove Series")).collect();
     for at in 0..row_steps.len().max(series_steps.len()) {
         out.extend(row_steps.get(at).copied().map(lowest));
         out.extend(series_steps.get(at).copied().map(lowest));

@@ -59,6 +59,8 @@ impl SlideApp {
                     let _ = self.run_ui("view.pane", &json!({"pane": "comments"}));
                 }
             }
+            // End Review closes the Revisions pane, however the review was ended
+            Ok(_) if id == "review.endCompare" && self.ui.pane.as_deref() == Some("revisions") => self.ui.pane = None,
             Ok(_) => {}
             Err(e) => self.set_status(e.clone()),
         }

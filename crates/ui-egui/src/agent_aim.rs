@@ -309,6 +309,17 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
         return found.iter().find(|(_, tab, _)| *tab).map(|(rect, ..)| *rect);
     }
     found.retain(|(_, tab, _)| !tab);
+    // A ribbon control the row scrolled under its end chevrons is not shown: the chevron brings it
+    if !want.starts_with("scroll ribbon") {
+        for (chevron, right) in [("Scroll ribbon right", true), ("Scroll ribbon left", false)] {
+            if let Some(at) = chevron_rect(ctx, chevron) {
+                found.retain(|(rect, ..)| {
+                    let band = rect.center().y >= at.top() - 8.0 && rect.center().y <= at.bottom() + 8.0;
+                    !band || if right { rect.center().x < at.left() } else { rect.center().x > at.right() }
+                });
+            }
+        }
+    }
     if let Find::Near(Some(opener)) = how {
         found.retain(|(rect, ..)| rect.center().distance(opener.center()) > 2.0);
         let below: Vec<_> = found.iter().copied().filter(|(rect, ..)| rect.top() >= opener.center().y).collect();
@@ -340,6 +351,18 @@ fn find(ctx: &Context, name: &str, how: Find) -> Option<Rect> {
         found.sort_by(|a, b| b.2.cmp(&a.2).then(near(&a.0).total_cmp(&near(&b.0))).then(a.0.area().total_cmp(&b.0.area())));
     }
     found.iter().find(|(.., click)| *click).or(found.first()).map(|(rect, ..)| *rect)
+}
+
+/// Where the ribbon row's end chevron of this name shows, when the row is scrolled past on that side
+pub(crate) fn chevron_rect(ctx: &Context, name: &str) -> Option<Rect> {
+    let host = WindowHost::of(ctx);
+    let tree = host.access_tree_view(ViewportId::ROOT)?;
+    let screen = ctx.content_rect();
+    tree.keys()
+        .into_iter()
+        .filter(|key| tree.name_of(*key).is_some_and(|named| named == name))
+        .filter_map(|key| tree.bounds_of(key))
+        .find(|rect| rect.is_finite() && rect.is_positive() && screen.contains(rect.center()))
 }
 
 /// The width of a section heading's fold caret, before its name
