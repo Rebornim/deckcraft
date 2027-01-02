@@ -938,9 +938,10 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         ("media.pause", json!({"id": t.vid})),
         ("media.seek", json!({"id": t.vid, "ms": 250})),
         ("media.posterFrame", json!({"id": t.vid, "ms": 250})),
-        // 51: a colour clicked in the picture (not acted out yet)
+        // 51, 52: back on the first slide, a white pixel clicked in the picture's margin
+        ("slide.go", json!({"index": 0})),
         ("picture.transparentColor", json!({"color": "#FFFFFF", "ids": [t.pic]})),
-        // 52: the person's review ended by the agent
+        // 53: the person's review ended by the agent
         ("review.endCompare", json!({})),
         ("slide.inspect", json!({})),
     ]
@@ -981,7 +982,7 @@ fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since
         let ctx = h.ctx.clone();
         let _ = h.state_mut().0.agent_overlays(&ctx, true);
     }
-    if once(52) {
+    if once(53) {
         println!("PERSON compares with a copy");
         let app = &mut h.state_mut().0;
         let copy = app.session.execute("file.saveBytes", &json!({})).ok().and_then(|reply| reply["data"].as_str().map(str::to_owned));
@@ -1079,12 +1080,12 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         ("video paused through the media bar", routed(48)),
         ("video sought to 0.25 s on the seek bar", routed(49)),
         ("video poster frame acted out", routed(50)),
-        ("picture: Set Transparent Color acted out", routed(51)),
-        ("End Review acted out through the Review tab", routed(52)),
-        ("End Review closes the Revisions pane", at(52).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
+        ("picture: Set Transparent Color, a white pixel clicked in it, acted out", routed(52)),
+        ("End Review acted out through the Review tab", routed(53)),
+        ("End Review closes the Revisions pane", at(53).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
     ];
-    // Not fixed yet, told apart: a colour clicked in the picture is not acted out; a poster frame has no control
-    let open = ["picture: Set Transparent Color acted out", "video poster frame acted out"];
+    // Not fixed yet, told apart: a poster frame has no control in the window
+    let open = ["video poster frame acted out"];
     let mut all = true;
     for (check, ok) in checks {
         let known = open.contains(&check);

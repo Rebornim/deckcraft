@@ -112,7 +112,8 @@ pub(super) fn first(command: &str, params: &Value) -> bool {
 /// Plans the command's way, and the result it must come to
 pub(super) fn start(app: &mut SlideApp, ctx: &Context, live: &mut Live) {
     let params = toggled_off(app, &live.command, &live.params).unwrap_or_else(|| live.params.clone());
-    let Some(plan) = plan(app, ctx, &live.command, &params) else {
+    let picked = if live.command == "picture.transparentColor" { clear_pick(app, &params) } else { None };
+    let Some(plan) = picked.or_else(|| plan(app, ctx, &live.command, &params)) else {
         live.noroute = Some(NO_WAY.to_owned());
         return;
     };
@@ -386,6 +387,35 @@ fn media(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let mut plan = Plan::ui(out, check)?;
     plan.after = after;
     Some(plan)
+}
+
+/// Set Transparent Color: the picture clicked, the Color menu's item that arms the picker, then a click on a pixel of
+/// that colour in the picture. The pixel is looked for on a grid over the picture, each point tried on the document
+/// and taken back; a colour the picture has nowhere on it has no way here
+fn clear_pick(app: &mut SlideApp, p: &Value) -> Option<Plan> {
+    const COMMAND: &str = "picture.transparentColor";
+    if !only(p, &["color"]) {
+        return None;
+    }
+    let id = *named(p).first()?;
+    let slide = slide_of(app, id)?;
+    let box_ = {
+        let state = app.session.active()?;
+        deckcraft_model::find_shape(&state.doc.slides.get(slide)?.shapes, id)?.xfrm?
+    };
+    let go = ("slide.go".to_owned(), json!({ "index": slide }));
+    let want = dry_run(app, &[go.clone(), (COMMAND.to_owned(), p.clone())]).ok()?.doc;
+    let steps = 9;
+    let point = (1..=steps).flat_map(|row| (1..=steps).map(move |col| (row, col))).find_map(|(row, col)| {
+        let x = box_.x + box_.w * f64::from(col) / f64::from(steps + 1);
+        let y = box_.y + box_.h * f64::from(row) / f64::from(steps + 1);
+        let tried = dry_run(app, &[go.clone(), (COMMAND.to_owned(), json!({ "at": [x, y], "ids": [id] }))]).ok()?;
+        (tried.doc == want).then_some((x, y))
+    })?;
+    let mut out = selecting(app, COMMAND, p);
+    out.extend(tab(app, "Picture Format"));
+    out.extend([click("Color"), item("Set Transparent Color"), Step::click(At::SlidePoint(point.0, point.1))]);
+    Plan::doc(out).map(Plan::lenient)
 }
 
 /// The Crop menu's item for the same crop on every side
