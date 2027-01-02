@@ -901,13 +901,13 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         ("picture.reset", json!({"ids": [t.pic]})),
         ("picture.removeBackground", json!({"tolerance": 20, "ids": [t.pic]})),
         ("picture.compress", json!({"ppi": 150, "ids": [t.pic]})),
-        // 38, 39: a picture from a file: the system's file dialog picks it, never driven
+        // 38: the ungrouped circles grouped again
+        ("arrange.group", json!({"ids": [t.ga, t.gb]})),
+        // 39, 40: a picture from a file: the system's file dialog picks it, never driven
         ("insert.picture", json!({"data": t.png, "name": "sun.png", "rect": [80.0, 80.0, 120.0, 120.0]})),
         ("picture.change", json!({"data": t.png, "name": "triangle.png", "ids": [t.pic]})),
-        // 40: a colour clicked in the picture (not acted out yet)
+        // 41: a colour clicked in the picture (not acted out yet)
         ("picture.transparentColor", json!({"color": "#FFFFFF", "ids": [t.pic]})),
-        // 41: the ungrouped circles grouped again
-        ("arrange.group", json!({"ids": [t.ga, t.gb]})),
         // 42: the person's review ended by the agent
         ("review.endCompare", json!({})),
         ("slide.inspect", json!({})),
@@ -1034,10 +1034,10 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         ("picture: Reset Picture acted out", routed(35)),
         ("picture: Remove Background acted out", routed(36)),
         ("picture: Compress Pictures, Web (150 ppi) acted out", routed(37)),
-        ("picture from a file: insert quiet, no file dialog driven", quiet(38)),
-        ("picture from a file: change quiet, no file dialog driven", quiet(39)),
-        ("picture: Set Transparent Color acted out", routed(40)),
-        ("the ungrouped circles grouped again through the ribbon", routed(41)),
+        ("the ungrouped circles grouped again through the ribbon", routed(38)),
+        ("picture from a file: insert quiet, no file dialog driven", quiet(39)),
+        ("picture from a file: change quiet, no file dialog driven", quiet(40)),
+        ("picture: Set Transparent Color acted out", routed(41)),
         ("End Review closes the Revisions pane", at(42).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
     ];
     // Not fixed yet, told apart: a colour clicked in the picture is not acted out; a narrow window's row, scrolled by
