@@ -672,9 +672,7 @@ fn keys_on_shape(app: &SlideApp, live: &mut Live) {
 /// The way through the window for a command, and what it should come to
 fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: Value) -> Live {
     // The box the agent's last way opened and left for the person (Find, Zoom) shuts before this way, as its menu would
-    if let Some(key) = app.agent_dialog.take()
-        && crate::dialogs::top_is(ctx, key)
-    {
+    if app.agent_dialog.take().is_some() && crate::dialogs::top_dialog(ctx).is_some() {
         crate::dialogs::close_top(ctx);
     }
     let mut live = Live {

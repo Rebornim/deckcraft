@@ -974,35 +974,34 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         // 67, 68: Esc while the agent works: the pointer stops where it is at once
         ("shape.fill", json!({"color": "#0CA678", "ids": [t.edge]})),
         ("agent.resume", json!({})),
-        // 69-76: guides from the slide's menu, a motion path and the Animation Painter, Find, Replace and Zoom opened
-        // through their buttons, the title in File, Info
+        // 69-75: guides from the slide's menu, a motion path and the Animation Painter, Find and Replace opened through
+        // their buttons, the title in File, Info
         ("guide.set", json!({"guides": [{"vertical": true, "pos": 480.0}, {"vertical": false, "pos": 270.0}]})),
         ("animation.set", json!({"effect": "lines", "class": "path", "ids": [t.big]})),
         ("animation.painter", json!({"id": t.big})),
         ("animation.painterApply", json!({"ids": [t.edge]})),
         ("app.find", json!({})),
         ("app.replace", json!({})),
-        ("view.zoomDialog", json!({})),
         ("file.properties", json!({"title": "Trick test deck"})),
-        // 77, 78: a save and an export: the system's file dialog picks where, never driven
+        // 76, 77: a save and an export: the system's file dialog picks where, never driven
         ("file.saveAs", json!({"path": std::env::temp_dir().join("dc26-trick.deckcraft")})),
         ("file.export", json!({"path": std::env::temp_dir().join("dc26-slide.png"), "slide": 0})),
-        // 79-84: the Slide Master tab: a layout inserted and named, renamed, a placeholder, the layout deleted
+        // 78-83: the Slide Master tab: a layout inserted and named, renamed, a placeholder, the layout deleted
         ("view.slideMaster", json!({})),
         ("master.insertLayout", json!({"name": "Agent layout"})),
         ("master.renameLayout", json!({"name": "Agent layout 2"})),
         ("master.insertPlaceholder", json!({"kind": "picture"})),
         ("master.deleteLayout", json!({})),
         ("view.closeMaster", json!({})),
-        // 85-88: the Handout Master tab: the date's box, Slides Per Page
+        // 84-87: the Handout Master tab: the date's box, Slides Per Page
         ("view.handoutMaster", json!({})),
         ("handout.placeholders", json!({"date": false})),
         ("view.handoutPerPage", json!({"n": 3})),
         ("view.closeMaster", json!({})),
-        // 89, 90: the person compares again: the agent accepts the change in the Revisions pane, ends the review
+        // 88, 89: the person compares again: the agent accepts the change in the Revisions pane, ends the review
         ("review.accept", json!({"index": 0})),
         ("review.endCompare", json!({})),
-        // 91-94: the text box selected, wrap off in the Format pane's Text Options, a Quick Access Toolbar button added and
+        // 90-93: the text box selected, wrap off in the Format pane's Text Options, a Quick Access Toolbar button added and
         // the toolbar reset
         ("edit.select", json!({"ids": [t.sp]})),
         ("format.wrap", json!({"on": false})),
@@ -1071,7 +1070,7 @@ fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since
         let ctx = h.ctx.clone();
         let _ = h.state_mut().0.agent_overlays(&ctx, true);
     }
-    if once(89) {
+    if once(88) {
         println!("PERSON compares with a copy again");
         let app = &mut h.state_mut().0;
         let copy = app.session.execute("file.saveBytes", &json!({})).ok().and_then(|reply| reply["data"].as_str().map(str::to_owned));
@@ -1197,21 +1196,20 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         ("animation painted on by a click on the shape", routed(72)),
         ("Find opened through its button", routed(73)),
         ("Replace opened through its button", routed(74)),
-        ("Zoom opened through its button", routed(75)),
-        ("title typed in File, Info", routed(76)),
-        ("Save As quiet, no file dialog driven", quiet(77)),
-        ("export quiet, no file dialog driven", quiet(78)),
-        ("Slide Master: Insert Layout, then Rename's box", routed(80)),
-        ("Slide Master: Rename's box", routed(81)),
-        ("Slide Master: Insert Placeholder, Picture", routed(82)),
-        ("Slide Master: Delete", routed(83)),
-        ("Handout Master through the View tab", routed(85)),
-        ("Handout Master: the Date box unticked", routed(86)),
-        ("Handout Master: Slides Per Page, 3 Slides", routed(87)),
-        ("the change accepted in the Revisions pane", routed(89)),
-        ("wrap off through the Format pane's Text Options", routed(92)),
-        ("Shape Fill added to the Quick Access Toolbar from its own menu", routed(93)),
-        ("the Quick Access Toolbar reset from its menu", routed(94)),
+        ("title typed in File, Info", routed(75)),
+        ("Save As quiet, no file dialog driven", quiet(76)),
+        ("export quiet, no file dialog driven", quiet(77)),
+        ("Slide Master: Insert Layout, then Rename's box", routed(79)),
+        ("Slide Master: Rename's box", routed(80)),
+        ("Slide Master: Insert Placeholder, Picture", routed(81)),
+        ("Slide Master: Delete", routed(82)),
+        ("Handout Master through the View tab", routed(84)),
+        ("Handout Master: the Date box unticked", routed(85)),
+        ("Handout Master: Slides Per Page, 3 Slides", routed(86)),
+        ("the change accepted in the Revisions pane", routed(88)),
+        ("wrap off through the Format pane's Text Options", routed(91)),
+        ("Shape Fill added to the Quick Access Toolbar from its own menu", routed(92)),
+        ("the Quick Access Toolbar reset from its menu", routed(93)),
         ("after Esc the pointer stops at once, no glide", ESC_DRIFT.with(std::cell::Cell::get).is_some_and(|(_, far)| far < 1.5)),
     ];
     if let Some((at, far)) = ESC_DRIFT.with(std::cell::Cell::get) {

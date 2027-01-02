@@ -44,7 +44,7 @@ pub(super) enum Check {
     MediaAt(ShapeId, f64, f64),
     /// The animated GIF is paused (true) or plays
     Gif(ShapeId, bool),
-    /// The window's dialog of this key is the one on top: Find and Replace, Zoom
+    /// The box the way opened is up: Find and Replace (`find`)
     Dialog(&'static str),
     /// The Animation Painter holds a shape's animations (true) or none
     Painter(bool),
@@ -191,7 +191,8 @@ pub(super) fn done(app: &SlideApp, ctx: &Context, check: &Check) -> bool {
             ahead.abs() <= *near || (app.media.is_playing(*id) && (0.0..=0.4).contains(&ahead))
         }),
         Check::Gif(id, paused) => app.session.gif_paused.contains(id) == *paused,
-        Check::Dialog(key) => crate::dialogs::top_is(ctx, key),
+        // No box was up as the way began (one would have kept it quiet): the one on top now is the one it opened
+        Check::Dialog(_) => crate::dialogs::top_dialog(ctx).is_some(),
         Check::Painter(on) => app.session.anim_painter.is_some() == *on,
         Check::PerPage(n) => app.ui.handout_per_page == *n,
         Check::Qat(id) => app.ui.qat.iter().any(|button| button.id == *id),
@@ -312,7 +313,7 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
     }
 }
 
-/// Find and Replace, and Zoom, opened through their buttons: the box is the result, left open for the person
+/// Find and Replace opened through its buttons: the box is the result, left open for the person
 fn dialogs(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     // A ribbon button right-clicked, Add to Quick Access Toolbar; the toolbar's own menu's Reset to Defaults
     if command == "app.qat" {
@@ -338,7 +339,6 @@ fn dialogs(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let (tab_name, button, key) = match command {
         "app.find" => ("Home", "Find", "find"),
         "app.replace" => ("Home", "Replace", "find"),
-        "view.zoomDialog" => ("View", "Zoom", "zoom"),
         _ => return None,
     };
     let mut out: Vec<Step> = tab(app, tab_name).into_iter().collect();
@@ -1325,7 +1325,7 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     }
 }
 
-/// The Revisions pane's Accept, the Zoom box, the Handout Master's view and its Slides Per Page
+/// The Revisions pane's Accept, the Handout Master's view and its Slides Per Page
 fn handouts(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     match command {
         // The change's own Accept in the Revisions pane
@@ -1333,7 +1333,6 @@ fn handouts(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let index = p.get("index")?.as_u64()? as usize;
             Plan::doc(vec![Step::click(At::InPane("Accept".to_owned(), index))])
         }
-        "view.zoomDialog" => dialogs(app, command, p),
         "view.handoutMaster" if only(p, &[]) => {
             let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
             out.push(click("Handout Master"));

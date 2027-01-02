@@ -416,14 +416,6 @@ pub(crate) fn modal_open(ctx: &Context) -> bool {
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.shows_modal())
 }
 
-/// Whether the main window's top dialog is the one of `key`: the typed dialogs' own (`find`), the key a form carries,
-/// or the one a hosted form's id is made from (`zoom`).
-pub(crate) fn top_is(ctx: &Context, key: &str) -> bool {
-    WindowDialogs::of(ctx, &WindowKey::main()).with(|host| {
-        host.stack().top().is_some_and(|id| dialog_key(host, id).as_deref() == Some(key) || format!("{id:?}").contains(&format!("\"{key}\"")))
-    })
-}
-
 /// Returns the main window's top hosted dialog id.
 pub(crate) fn top_dialog(ctx: &Context) -> Option<DialogId> {
     WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top())
