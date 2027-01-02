@@ -50,6 +50,10 @@ pub(super) enum Check {
     Painter(bool),
     /// The handout pages show this many slides each
     PerPage(u8),
+    /// The Quick Access Toolbar has a button for this command
+    Qat(String),
+    /// The Quick Access Toolbar is back to its first buttons
+    QatReset,
 }
 
 /// Where a step works on the selected shape
@@ -190,6 +194,8 @@ pub(super) fn done(app: &SlideApp, ctx: &Context, check: &Check) -> bool {
         Check::Dialog(key) => crate::dialogs::top_key(ctx).as_deref() == Some(*key),
         Check::Painter(on) => app.session.anim_painter.is_some() == *on,
         Check::PerPage(n) => app.ui.handout_per_page == *n,
+        Check::Qat(id) => app.ui.qat.iter().any(|button| button.id == *id),
+        Check::QatReset => app.ui.qat == crate::ribbon::qat::defaults(),
     }
 }
 
@@ -308,6 +314,24 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
 
 /// Find and Replace, and Zoom, opened through their buttons: the box is the result, left open for the person
 fn dialogs(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    // A ribbon button right-clicked, Add to Quick Access Toolbar; the toolbar's own menu's Reset to Defaults
+    if command == "app.qat" {
+        if only(p, &["reset"]) && p.get("reset").and_then(Value::as_bool) == Some(true) {
+            let steps = vec![click("Customize Quick Access Toolbar"), item("Reset to Defaults")];
+            return Plan::ui(steps, Check::QatReset);
+        }
+        let id = p.get("add").and_then(Value::as_str).filter(|_| only(p, &["add"]))?;
+        if app.ui.qat.iter().any(|button| button.id == id) {
+            return None;
+        }
+        let name = match id {
+            "shape.fill" => "Shape Fill",
+            _ => super::super::label(id)?,
+        };
+        let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+        out.extend([Step::context(At::Named(name.to_owned(), Find::First)), item("Add to Quick Access Toolbar")]);
+        return Plan::ui(out, Check::Qat(id.to_owned()));
+    }
     if !only(p, &[]) || app.session.active().is_none() {
         return None;
     }
@@ -394,6 +418,21 @@ fn masters(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
 fn proofing(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let text = |key: &str| p.get(key).and_then(Value::as_str);
     match command {
+        // The shape's Format pane, its Text Options, the Wrap text in shape box
+        "format.wrap" if only(p, &["on", "ids"]) => {
+            let id = one_shape(app, p)?;
+            let now = app.session.active()?.shape(id)?.text.as_ref().and_then(|text| text.body.wrap).unwrap_or(true);
+            let want = p.get("on").and_then(Value::as_bool).unwrap_or(!now);
+            let mut out = selecting(app, command, p);
+            if app.ui.pane.as_deref() != Some("format") {
+                open_pane(app, &mut out, "format")?;
+            }
+            if app.ui.format_tab != "text" {
+                out.push(click("Text Options"));
+            }
+            out.push(Step::new(At::Check("Wrap text in shape".to_owned()), if want == now { Do::Look } else { Do::Click(Mods::NONE) }));
+            Plan::doc(out)
+        }
         // Insert, Symbol, the character in its palette, Close: it goes in at the caret
         "insert.symbol" if editing(app) && only(p, &["text"]) => {
             let glyph = text("text")?;

@@ -997,6 +997,10 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         // 88, 89: the person compares again: the agent accepts the change in the Revisions pane, ends the review
         ("review.accept", json!({"index": 0})),
         ("review.endCompare", json!({})),
+        // 90-92: wrap off in the Format pane's Text Options, a Quick Access Toolbar button added and the toolbar reset
+        ("format.wrap", json!({"on": false, "ids": [t.sp]})),
+        ("app.qat", json!({"add": "shape.fill"})),
+        ("app.qat", json!({"reset": true})),
         ("slide.inspect", json!({})),
     ]
 }
@@ -1198,6 +1202,9 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         ("Handout Master: the Date box unticked", routed(85)),
         ("Handout Master: Slides Per Page, 3 Slides", routed(86)),
         ("the change accepted in the Revisions pane", routed(88)),
+        ("wrap off through the Format pane's Text Options", routed(90)),
+        ("Shape Fill added to the Quick Access Toolbar from its own menu", routed(91)),
+        ("the Quick Access Toolbar reset from its menu", routed(92)),
         ("after Esc the pointer stops at once, no glide", ESC_DRIFT.with(std::cell::Cell::get).is_some_and(|(_, far)| far < 1.5)),
     ];
     if let Some((at, far)) = ESC_DRIFT.with(std::cell::Cell::get) {
