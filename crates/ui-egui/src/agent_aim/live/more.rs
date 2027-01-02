@@ -700,12 +700,12 @@ fn compress_entry(p: &Value) -> Option<&'static str> {
 
 /// File, New, and the theme's tile (or the blank one)
 fn file(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
-    // File, Info, its Title typed and Enter, Esc back to the slides
+    // File, Info, its Title typed and Enter, Back to the slides
     if command == "file.properties" && only(p, &["title"]) && app.session.active().is_some() {
         let title = p.get("title")?.as_str()?;
         let mut out = vec![Step::click(At::Tab("File")), click("Info")];
         typed_field(&mut out, At::Field("Title".to_owned(), Find::First), title, true);
-        out.push(key(Key::Escape, "Esc"));
+        out.push(click("Back"));
         return Plan::doc(out);
     }
     if command != "file.new" || !only(p, &["theme"]) {
