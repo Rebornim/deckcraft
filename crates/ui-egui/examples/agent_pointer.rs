@@ -807,6 +807,10 @@ struct Trick {
     gif: u64,
     aud: u64,
     vid: u64,
+    /// On the second slide: a text box with a misspelt word, its last word one the thesaurus knows
+    sp: u64,
+    /// The first font the deck uses, which Replace Fonts lists first
+    font: String,
 }
 
 /// A small animated GIF of our own: a dark ball in two places, two frames
@@ -851,10 +855,14 @@ fn trick_deck(app: &mut SlideApp) -> Trick {
     let aud = id(run(app, "insert.audio", json!({"data": base64(TONE), "name": "tone.m4a", "rect": [420.0, 140.0, 60.0, 60.0]})));
     let vid = id(run(app, "insert.video", json!({"data": base64(CLIP), "name": "clip.mp4", "rect": [560.0, 120.0, 320.0, 200.0]})));
     run(app, "media.options", json!({"loop": true, "ids": [aud, vid]}));
+    run(app, "slide.go", json!({"index": 1}));
+    let sp = id(run(app, "insert.textBox", json!({"rect": [80.0, 300.0, 520.0, 60.0], "text": "teh quick fox is happy"})));
+    let used = run(app, "font.used", json!({}));
+    let font = used.as_array().and_then(|fonts| fonts.first()).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
     run(app, "slide.go", json!({"index": 0}));
     run(app, "edit.deselect", json!({}));
     run(app, "view.pane", json!({"pane": "selection"}));
-    Trick { big, hid, edge, rot, ga, gb, grp, pic, png: base64(&png), gif, aud, vid }
+    Trick { big, hid, edge, rot, ga, gb, grp, pic, png: base64(&png), gif, aud, vid, sp, font }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -943,8 +951,37 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         ("picture.transparentColor", json!({"color": "#FFFFFF", "ids": [t.pic]})),
         // 53: the person's review ended by the agent
         ("review.endCompare", json!({})),
+        // 54-63: text and proofing on the second slide: the misspelt word's own menu, the Thesaurus pane and its
+        // synonym, the Symbol dialog, Align Right, Replace Fonts, the Language dialog
+        ("slide.go", json!({"index": 1})),
+        ("review.spellingChange", json!({"shape": t.sp, "word": "teh", "to": "the"})),
+        ("text.edit", json!({"id": t.sp, "end": true})),
+        ("review.thesaurus", json!({"word": "happy"})),
+        ("review.replaceWord", json!({"with": synonym("happy")})),
+        ("insert.symbol", json!({"text": "Ω"})),
+        ("text.exit", json!({})),
+        ("format.alignRight", json!({})),
+        ("font.replace", json!({"from": t.font, "to": "Georgia"})),
+        ("format.languageAll", json!({"lang": "de-DE"})),
+        // 64, 65: Big moved off the slide and back, past what the canvas shows: the Size and Position box
+        ("shape.move", json!({"x": 1500.0, "ids": [t.big]})),
+        ("shape.move", json!({"x": 200.0, "ids": [t.big]})),
+        // 66, 67: Esc while the agent works: the pointer stops where it is at once
+        ("shape.fill", json!({"color": "#0CA678", "ids": [t.edge]})),
+        ("agent.resume", json!({})),
         ("slide.inspect", json!({})),
     ]
+}
+
+/// The thesaurus's first synonym for a word: what its pane lists first
+fn synonym(word: &str) -> String {
+    deckcraft_engine::thesaurus::lookup(word).first().and_then(|sense| sense.synonyms.first().cloned()).unwrap_or_default()
+}
+
+thread_local! {
+    /// Where the pointer stood as the person pressed Esc in the trick scene, and the farthest it went from there while
+    /// the agent stayed stopped
+    static ESC_DRIFT: std::cell::Cell<Option<(egui::Pos2, f32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// What the person does in the trick scene, after `replies` answers and `since` frames
@@ -981,6 +1018,19 @@ fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since
         println!("PERSON closes the command palette");
         let ctx = h.ctx.clone();
         let _ = h.state_mut().0.agent_overlays(&ctx, true);
+    }
+    if replies == 66 && since == 40 && !did.contains(&66) {
+        did.push(66);
+        let at = pointer::now_at(&h.ctx).0;
+        println!("PERSON Esc mid-route, the pointer at {at:?}");
+        h.key_press(egui::Key::Escape);
+        ESC_DRIFT.with(|drift| drift.set(at.map(|at| (at, 0.0))));
+    }
+    if (66..68).contains(&replies)
+        && pointer::stopped(&h.ctx)
+        && let (Some((at, far)), Some(now)) = (ESC_DRIFT.with(std::cell::Cell::get), pointer::now_at(&h.ctx).0)
+    {
+        ESC_DRIFT.with(|drift| drift.set(Some((at, far.max(now.distance(at))))));
     }
     if once(53) {
         println!("PERSON compares with a copy");
@@ -1084,7 +1134,20 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         ("picture: Set Transparent Color, a white pixel clicked in it, acted out", routed(52)),
         ("End Review acted out through the Review tab", routed(53)),
         ("End Review closes the Revisions pane", at(53).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
+        ("spelling: the misspelt word right-clicked, its suggestion picked", routed(55)),
+        ("thesaurus: the word looked up in the Thesaurus pane", routed(57)),
+        ("thesaurus: the synonym clicked in the pane", routed(58)),
+        ("symbol: Insert, Symbol, the character clicked in the palette", routed(59)),
+        ("Align Right through its own button", routed(61)),
+        ("Replace Fonts through its dialog", routed(62)),
+        ("language for all text through the Language dialog", routed(63)),
+        ("Big moved off the slide through Size and Position", routed(64)),
+        ("Big moved back through Size and Position", routed(65)),
+        ("after Esc the pointer stops at once, no glide", ESC_DRIFT.with(std::cell::Cell::get).is_some_and(|(_, far)| far < 1.5)),
     ];
+    if let Some((at, far)) = ESC_DRIFT.with(std::cell::Cell::get) {
+        println!("TRICKESC stopped at {at:?}, went {far:.1} px from there while stopped");
+    }
     // Not fixed yet, told apart: a poster frame has no control in the window
     let open = ["video poster frame acted out"];
     let mut all = true;

@@ -269,6 +269,9 @@ fn points(value: f64) -> String {
 }
 
 fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan> {
+    if let Some(plan) = proofing(app, command, p) {
+        return Some(plan);
+    }
     let group = command.split('.').next().unwrap_or(command);
     match group {
         "edit" => edit(app, command, p),
@@ -288,6 +291,104 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
         "file" => file(app, command, p),
         "picture" => pictures(app, command, p),
         "media" => media(app, command, p),
+        _ => None,
+    }
+}
+
+/// Text and proofing through their own controls: the Symbol dialog's character, a misspelt word's own menu, the
+/// Thesaurus pane and its synonym, Replace Fonts, the Language dialog
+fn proofing(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    match command {
+        // Insert, Symbol, the character in its palette, Close: it goes in at the caret
+        "insert.symbol" if editing(app) && only(p, &["text"]) => {
+            let glyph = text("text")?;
+            let mut chars = glyph.chars();
+            let (Some(one), None) = (chars.next(), chars.next()) else { return None };
+            if !crate::dialogs::symbol::SYMBOLS.iter().any(|(_, all)| all.contains(one)) {
+                return None;
+            }
+            // A capital is found as its small letter: the palette has the capitals after the small letters
+            let how = if one.is_uppercase() && one.to_lowercase().ne(std::iter::once(one)) { Find::Lowest } else { Find::First };
+            let mut out: Vec<Step> = tab(app, "Insert").into_iter().collect();
+            out.extend([click("Symbol"), Step::click(At::Named(glyph.to_owned(), how)), lowest("Close")]);
+            Plan::doc(out)
+        }
+        // The misspelt word right-clicked in its shape, then the suggestion on its menu
+        "review.spellingChange" if only(p, &["shape", "word", "to"]) => {
+            let id = ShapeId(u32::try_from(p.get("shape")?.as_u64()?).ok()?);
+            let (word, to) = (text("word")?, text("to")?);
+            let shape = app.session.active()?.shape(id)?;
+            let (para, start) = shape.text.as_ref()?.paragraphs.iter().enumerate().find_map(|(i, para)| {
+                let all = para.text();
+                all.find(word).map(|at| (i, all[..at].chars().count()))
+            })?;
+            let lang = deckcraft_engine::spell::dictionary("en-US")?;
+            if !lang.suggest(word, 5).iter().any(|offered| offered == to) {
+                return None;
+            }
+            let mut out: Vec<Step> =
+                slide_of(app, id).filter(|slide| *slide != current(app)).map(|slide| Step::click(At::Thumb(slide))).into_iter().collect();
+            out.push(Step::context(At::Word(id, para, start + word.chars().count() / 2)));
+            out.push(item(to));
+            Plan::doc(out)
+        }
+        // A word looked up: the Thesaurus pane opened, the word typed in its search box; the answer is the lookup's
+        "review.thesaurus" if only(p, &["word"]) => {
+            let word = text("word").filter(|word| !word.trim().is_empty())?;
+            let mut out: Vec<Step> = Vec::new();
+            if app.ui.pane.as_deref() != Some("thesaurus") {
+                out.extend(tab(app, "Review"));
+                out.push(click("Thesaurus"));
+            }
+            typed_field(&mut out, At::Field("Search for a word".to_owned(), Find::First), word, false);
+            let mut plan = Plan::ui(out, Check::Thesaurus(word.to_owned()))?;
+            plan.after = true;
+            Some(plan)
+        }
+        // A synonym the Thesaurus pane lists for its word, clicked: it takes the place of the word at the caret
+        "review.replaceWord" if editing(app) && only(p, &["with"]) && app.ui.pane.as_deref() == Some("thesaurus") => {
+            let with = text("with")?;
+            let listed = deckcraft_engine::thesaurus::lookup(&app.thesaurus_query).iter().any(|sense| sense.synonyms.iter().any(|word| word == with));
+            listed.then(|| Plan::doc(vec![Step::click(At::InPane(with.to_owned(), 0))])).flatten()
+        }
+        // Home, Replace Fonts, the font to replace picked, the new one typed, Replace, then the box shut
+        "font.replace" if only(p, &["from", "to"]) => {
+            let (from, to) = (text("from")?, text("to")?.trim());
+            if from.is_empty() || to.is_empty() {
+                return None;
+            }
+            let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
+            out.extend([click("Replace Fonts…"), Step::click(At::Choice("Replace".to_owned())), item(from)]);
+            typed_field(&mut out, At::Field("With".to_owned(), Find::Lowest), to, false);
+            out.extend([key(Key::Tab, "Tab"), lowest("Replace"), lowest("Cancel")]);
+            let mut plan = Plan::doc(out)?;
+            plan.chain = Some(vec![(command.to_owned(), json!({"from": from, "to": to}))]);
+            Some(plan)
+        }
+        // Review, Language, Whole presentation, the language in its list, OK: the box sends its proofing mark too
+        "format.languageAll" if only(p, &["lang"]) => {
+            let lang = text("lang")?;
+            let langs = crate::canvas::squiggles::LANGS;
+            let at = langs.iter().position(|(_, tag)| tag.eq_ignore_ascii_case(lang))?;
+            let name = langs[at].0;
+            // Its row is found by its name before any bracket: the first language of that name, in the list's first rows
+            let first = langs.iter().position(|(other, _)| squash(other) == squash(name)) == Some(at);
+            let (current, no_proof) = crate::dialogs::language::selected_language(app);
+            let own = !langs.iter().any(|(_, tag)| tag.eq_ignore_ascii_case(&current));
+            if !first || at + usize::from(own) >= 10 {
+                return None;
+            }
+            let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
+            out.push(click("Language"));
+            if deckcraft_engine::cmd::has_text_or_shapes(&app.session).is_ok() {
+                out.push(lowest("Whole presentation"));
+            }
+            out.extend([Step::click(At::Named(name.to_owned(), Find::Highest)), lowest("OK")]);
+            let mut plan = Plan::doc(out)?;
+            plan.chain = Some(vec![(command.to_owned(), json!({"lang": langs[at].1, "noProof": no_proof}))]);
+            Some(plan)
+        }
         _ => None,
     }
 }
@@ -1821,6 +1922,12 @@ fn by_hand(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let moved = (nx - x.x).abs() > 0.01 || (ny - x.y).abs() > 0.01;
     let sized = (w - x.w).abs() > 0.01 || (h - x.h).abs() > 0.01;
     let turned = (rot - x.rot).abs() > 0.01;
+    // A move off what the canvas shows, or back from there: no drag reaches it, the Size and Position box does
+    let shown = |at: Option<Rect>| at.zip(app.canvas_rect()).is_some_and(|(at, canvas)| canvas.shrink(8.0).contains(at.center()));
+    let reached = shown(shape_point(app, id)) && shown(on_point(app, nx + x.w / 2.0, ny + x.h / 2.0));
+    if command == "shape.move" && moved && !reached {
+        return position_box(app, id, (nx, ny));
+    }
     if moved {
         out.push(Step::drag(At::Shape(id), At::MovedTo(id, nx, ny)));
     }
@@ -1854,6 +1961,26 @@ fn by_hand(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         out.push(Step::drag(At::Knob(id), At::KnobTurned(id, rot)));
     }
     Plan::doc(out).map(Plan::lenient)
+}
+
+/// The shape selected (through the Selection pane when no click takes it), its Size and Position box opened, its
+/// Horizontal and Vertical typed, OK: the box sends its size and turn with them
+fn position_box(app: &SlideApp, id: ShapeId, (nx, ny): (f64, f64)) -> Option<Plan> {
+    let x = xfrm(app, id)?;
+    let ids = json!({ "ids": [id] });
+    let mut out = selecting(app, "shape.sizePosition", &ids);
+    out.extend(tab(app, "Shape Format"));
+    out.push(click("Size and Position…"));
+    for (value, now, name) in [(nx, x.x, "Horizontal"), (ny, x.y, "Vertical")] {
+        if (value - now).abs() > 0.01 {
+            number_field(&mut out, name, &points(value));
+        }
+    }
+    out.push(lowest("OK"));
+    let mut plan = Plan::doc(out)?.lenient();
+    let sent = json!({"x": nx, "y": ny, "w": x.w, "h": x.h, "rot": x.rot, "lockAspect": false, "ids": [id]});
+    plan.chain = Some(vec![("shape.sizePosition".to_owned(), sent)]);
+    Some(plan)
 }
 
 /// A new object's box: once it is in, dragged by its middle to the box's place and by its corner to the box's size
@@ -2970,6 +3097,7 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             let text = state.selection.text.clone()?;
             super::super::caret(app, text.shape, text.cell, Some((*para, *at))).map(|at| point(at + Vec2::new(2.0, 0.0)))
         }
+        At::Word(id, para, at) => super::super::caret(app, *id, None, Some((*para, *at))).map(point),
         At::Grid(rows, cols) => grid_square(ctx, *rows, *cols),
         // A slider's track runs between its ends less a handle's half width each side
         At::Along(name, t) => find(ctx, name, Find::First).map(|rect| {

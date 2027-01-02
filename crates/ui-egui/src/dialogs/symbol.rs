@@ -7,30 +7,33 @@ use serde_json::{Value, json};
 
 use crate::SlideApp;
 
+/// The palette's groups of symbols, each a heading and its characters
+pub(crate) const SYMBOLS: [(&str, &str); 6] = [
+    ("Punctuation", "–—‘’“”…•·§¶†‡‰′″‹›«»¡¿"),
+    ("Currency", "$€£¥¢₹₩₽₺₿"),
+    ("Math", "±×÷≠≈≤≥∞√∑∏∫∂∆∇∈∉∩∪⊂⊃∀∃¬∧∨⇒⇔°′"),
+    ("Greek", "αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ"),
+    ("Arrows", "←↑→↓↔↕⇐⇑⇒⇓↖↗↘↙⟵⟶"),
+    ("Shapes", "■□▪▫▲△▶▷▼▽◀◁◆◇○●◎★☆✓✔✗✘♠♣♥♦"),
+];
+
 /// Opens a modeless symbol palette that inserts at the text caret.
 pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
-    let groups: Vec<_> = [
-        ("Punctuation", "–—‘’“”…•·§¶†‡‰′″‹›«»¡¿"),
-        ("Currency", "$€£¥¢₹₩₽₺₿"),
-        ("Math", "±×÷≠≈≤≥∞√∑∏∫∂∆∇∈∉∩∪⊂⊃∀∃¬∧∨⇒⇔°′"),
-        ("Greek", "αβγδεζηθικλμνξοπρστυφχψωΓΔΘΛΞΠΣΦΨΩ"),
-        ("Arrows", "←↑→↓↔↕⇐⇑⇒⇓↖↗↘↙⟵⟶"),
-        ("Shapes", "■□▪▫▲△▶▷▼▽◀◁◆◇○●◎★☆✓✔✗✘♠♣♥♦"),
-    ]
-    .into_iter()
-    .map(|(name, characters)| {
-        IconPickerGroup::new(
-            name,
-            characters
-                .chars()
-                .map(|character| {
-                    let glyph = character.to_string();
-                    IconPickerItem::new(glyph.clone(), glyph.clone()).glyph(glyph)
-                })
-                .collect(),
-        )
-    })
-    .collect();
+    let groups: Vec<_> = SYMBOLS
+        .into_iter()
+        .map(|(name, characters)| {
+            IconPickerGroup::new(
+                name,
+                characters
+                    .chars()
+                    .map(|character| {
+                        let glyph = character.to_string();
+                        IconPickerItem::new(glyph.clone(), glyph.clone()).glyph(glyph)
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
     HostedParamDialog::new(ctx, "symbol", DialogFields::new(), move |fields| {
         let groups = groups.clone();
         let params = vec![

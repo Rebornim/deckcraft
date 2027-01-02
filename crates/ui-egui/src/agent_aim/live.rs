@@ -78,6 +78,8 @@ const ROUTES: &[(&str, Kind)] = &[
     ("design.variant", Kind::Ribbon),
     ("edit.select", Kind::Select),
     ("format.align", Kind::Ribbon),
+    ("format.alignLeft", Kind::Ribbon),
+    ("format.alignRight", Kind::Ribbon),
     ("format.anchor", Kind::Ribbon),
     ("format.bold", Kind::Ribbon),
     ("format.caps", Kind::FontDialog),
@@ -88,6 +90,7 @@ const ROUTES: &[(&str, Kind)] = &[
     ("format.fontDialog", Kind::FontDialog),
     ("format.grow", Kind::Ribbon),
     ("format.italic", Kind::Ribbon),
+    ("format.justify", Kind::Ribbon),
     ("format.lineSpacing", Kind::Ribbon),
     ("format.shrink", Kind::Ribbon),
     ("format.size", Kind::FontSize),
@@ -188,6 +191,8 @@ enum At {
     Check(String),
     /// The edited text's place `[paragraph, character]`
     InText(usize, usize),
+    /// A place in a shape's text, edited or not: `[paragraph, character]`
+    Word(ShapeId, usize, usize),
     /// The table size picker's square for `(rows, columns)`
     Grid(usize, usize),
     /// The ribbon row's end chevron, while the ribbon control of this name lies under or past it
@@ -440,8 +445,9 @@ pub struct Timing {
 /// Starts, steps and ends the command being done through the window: once a frame, before the pointer is told where
 /// to go
 pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
-    // Find shows in its own box here: the agent's Find is acted out, though it only reads
-    pointer::act_out_reads(ctx, &["text.find"]);
+    // Find shows in its own box here, a word looked up in the Thesaurus pane: the agent's are acted out, though they
+    // only read
+    pointer::act_out_reads(ctx, &["text.find", "review.thesaurus"]);
     shared::show_return(app);
     if let Some(mut live) = app.agent_live.take() {
         fade_ring(app, ctx, &mut live);
@@ -1366,6 +1372,7 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         | At::Nth(..)
         | At::DialogField
         | At::InText(..)
+        | At::Word(..)
         | At::Grid(..)
         | At::Along(..) => more::place(app, ctx, at),
         At::Check(name) => field(ctx, name, Find::First, craft::ui::contract::Role::CHECK_BOX),
