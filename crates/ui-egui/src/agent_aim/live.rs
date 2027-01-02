@@ -509,10 +509,22 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
 }
 
 /// The commands whose picture the window takes only from the system's own file dialog
-const FROM_FILE: [&str; 4] = ["insert.picture", "picture.change", "insert.audio", "insert.video"];
+const FROM_FILE: [&str; 10] = [
+    "insert.picture",
+    "picture.change",
+    "insert.audio",
+    "insert.video",
+    "insert.photoAlbum",
+    "slide.reuse",
+    "review.compare",
+    "file.save",
+    "file.saveAs",
+    "file.export",
+];
 
-/// A picture from a file: the window's way opens the system's file dialog, which the agent never drives. The command
-/// runs at once, quietly, with no show
+/// A file read or written: the window's way opens the system's file dialog, which the agent never drives (a picture,
+/// a clip, the album's pictures, the deck reused or compared, a save or an export). The command runs at once, quietly,
+/// with no show
 fn file_picked(ctx: &Context, live: &mut Live) {
     if FROM_FILE.contains(&live.command.as_str()) && live.hushed.is_none() && live.noroute.as_deref() == Some(NO_WAY) {
         live.noroute = None;
@@ -659,6 +671,12 @@ fn keys_on_shape(app: &SlideApp, live: &mut Live) {
 
 /// The way through the window for a command, and what it should come to
 fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: Value) -> Live {
+    // The box the agent's last way opened and left for the person (Find, Zoom) shuts before this way, as its menu would
+    if let Some(key) = app.agent_dialog.take()
+        && crate::dialogs::top_key(ctx).as_deref() == Some(key)
+    {
+        crate::dialogs::close_top(ctx);
+    }
     let mut live = Live {
         id,
         command,
@@ -953,6 +971,8 @@ fn dry_run(app: &mut SlideApp, chain: &[(String, Value)]) -> Result<Expected, St
     // The Format Painter's pick is the session's, not the presentation's: the trial run must not arm it, or the
     // window's own click would turn it off again
     let painter = app.session.painter.clone();
+    // The Animation Painter's pick too: the trial apply must not use it up before the window's click
+    let anim_painter = app.session.anim_painter.clone();
     // Each paste of the same copy goes a step further off it: the trial run's paste must not count, or the window's
     // would go two steps
     let pastes = app.session.clipboard.pastes;
@@ -975,6 +995,7 @@ fn dry_run(app: &mut SlideApp, chain: &[(String, Value)]) -> Result<Expected, St
     app.session.ui_requests.truncate(requests);
     app.session.journal.truncate(journal);
     app.session.painter = painter;
+    app.session.anim_painter = anim_painter;
     app.session.clipboard.pastes = pastes;
     let (doc, slide, shapes) = after.ok_or("no presentation is open")?;
     Ok(Expected { before, doc, slide, shapes, reply: reply? })
@@ -2550,7 +2571,7 @@ pub(crate) fn finish(app: &mut SlideApp, ctx: &Context, channel: &mut ControlCha
     }
     let now = ctx.input(|input| input.time);
     let since = *live.finished_at.get_or_insert(now);
-    let came = live.failed.is_none() && comes_to(app, &live);
+    let came = live.failed.is_none() && comes_to(app, ctx, &live);
     if !came && live.failed.is_none() && now - since < SETTLE {
         ctx.request_repaint();
         app.agent_live = Some(live);
@@ -2841,12 +2862,12 @@ fn rest(ctx: &Context, host: &WindowHost, live: &mut Live, i: usize) -> bool {
 }
 
 /// Whether the window's document (or tab) is now what the command should make it
-fn comes_to(app: &SlideApp, live: &Live) -> bool {
+fn comes_to(app: &SlideApp, ctx: &Context, live: &Live) -> bool {
     if let Some(tab) = live.tab {
         return app.ui.tab == tab;
     }
     if !matches!(live.check, more::Check::Doc) {
-        return more::done(app, &live.check);
+        return more::done(app, ctx, &live.check);
     }
     let (Some(expected), Some(state)) = (&live.expected, app.session.active()) else { return false };
     if state.selection.slide != expected.slide && !live.lenient {
@@ -2962,6 +2983,9 @@ fn routed(app: &mut SlideApp, live: &Live) -> Reply {
     }
     if live.tab.is_some() || live.after {
         return Reply::from_result(app.run(&live.command, live.params.clone()));
+    }
+    if let more::Check::Dialog(key) = live.check {
+        app.agent_dialog = Some(key);
     }
     if !matches!(live.check, more::Check::Doc) {
         return Reply::from_result(Ok(more::answer(app, &live.check)));

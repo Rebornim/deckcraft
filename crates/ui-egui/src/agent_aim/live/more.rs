@@ -44,6 +44,12 @@ pub(super) enum Check {
     MediaAt(ShapeId, f64, f64),
     /// The animated GIF is paused (true) or plays
     Gif(ShapeId, bool),
+    /// The window's dialog of this key is the one on top: Find and Replace, Zoom
+    Dialog(&'static str),
+    /// The Animation Painter holds a shape's animations (true) or none
+    Painter(bool),
+    /// The handout pages show this many slides each
+    PerPage(u8),
 }
 
 /// Where a step works on the selected shape
@@ -153,7 +159,7 @@ fn toggled_off(app: &mut SlideApp, command: &str, p: &Value) -> Option<Value> {
 }
 
 /// Whether the window came to the state the command asks for
-pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
+pub(super) fn done(app: &SlideApp, ctx: &Context, check: &Check) -> bool {
     let zoom = |want: f32| app.ui.zoom.is_some_and(|zoom| (zoom - want).abs() < 0.005);
     match check {
         Check::Doc => true,
@@ -181,6 +187,9 @@ pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
             ahead.abs() <= *near || (app.media.is_playing(*id) && (0.0..=0.4).contains(&ahead))
         }),
         Check::Gif(id, paused) => app.session.gif_paused.contains(id) == *paused,
+        Check::Dialog(key) => crate::dialogs::top_key(ctx).as_deref() == Some(*key),
+        Check::Painter(on) => app.session.anim_painter.is_some() == *on,
+        Check::PerPage(n) => app.ui.handout_per_page == *n,
     }
 }
 
@@ -291,6 +300,91 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
         "file" => file(app, command, p),
         "picture" => pictures(app, command, p),
         "media" => media(app, command, p),
+        "app" => dialogs(app, command, p),
+        "master" | "handout" => masters(app, command, p),
+        _ => None,
+    }
+}
+
+/// Find and Replace, and Zoom, opened through their buttons: the box is the result, left open for the person
+fn dialogs(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    if !only(p, &[]) || app.session.active().is_none() {
+        return None;
+    }
+    let (tab_name, button, key) = match command {
+        "app.find" => ("Home", "Find", "find"),
+        "app.replace" => ("Home", "Replace", "find"),
+        "view.zoomDialog" => ("View", "Zoom", "zoom"),
+        _ => return None,
+    };
+    let mut out: Vec<Step> = tab(app, tab_name).into_iter().collect();
+    out.push(click(button));
+    Plan::ui(out, Check::Dialog(key))
+}
+
+/// The Slide Master and Handout Master tabs' own controls: Insert Layout and Rename's box, Delete, Insert Placeholder's
+/// item, a placeholder's check box, Slides Per Page's item
+fn masters(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let state = app.session.active()?;
+    let text = |key: &str| p.get(key).and_then(Value::as_str);
+    let target = state.selection.target;
+    let in_master = matches!(target, deckcraft_engine::Target::Master { .. } | deckcraft_engine::Target::Layout { .. });
+    let rename = |out: &mut Vec<Step>, name: &str| {
+        out.push(click("Rename"));
+        typed_field(out, At::Field("Name:".to_owned(), Find::Lowest), name, false);
+        out.push(lowest("Rename"));
+    };
+    match command {
+        // Insert Layout names it Custom Layout: Rename's box gives it the name asked for
+        "master.insertLayout" if in_master && only(p, &["name"]) => {
+            let mut out: Vec<Step> = tab(app, "Slide Master").into_iter().collect();
+            out.push(click("Insert Layout"));
+            let mut chain = vec![(command.to_owned(), json!({}))];
+            if let Some(name) = text("name").filter(|name| !name.trim().is_empty()) {
+                rename(&mut out, name);
+                chain.push(("master.renameLayout".to_owned(), json!({ "name": name })));
+            }
+            let mut plan = Plan::doc(out)?;
+            plan.chain = Some(chain);
+            Some(plan)
+        }
+        "master.renameLayout" if matches!(target, deckcraft_engine::Target::Layout { .. }) && only(p, &["name"]) => {
+            let mut out: Vec<Step> = tab(app, "Slide Master").into_iter().collect();
+            rename(&mut out, text("name")?);
+            Plan::doc(out)
+        }
+        "master.deleteLayout" if matches!(target, deckcraft_engine::Target::Layout { .. }) && only(p, &[]) => {
+            let mut out: Vec<Step> = tab(app, "Slide Master").into_iter().collect();
+            out.push(click("Delete"));
+            Plan::doc(out)
+        }
+        // Its item puts the placeholder in the layout's middle: a box given as values has no way here
+        "master.insertPlaceholder" if matches!(target, deckcraft_engine::Target::Layout { .. }) && only(p, &["kind"]) => {
+            let entry =
+                [("content", "Content"), ("text", "Text"), ("picture", "Picture"), ("chart", "Chart"), ("table", "Table"), ("media", "Media")]
+                    .into_iter()
+                    .find(|(kind, _)| Some(*kind) == text("kind"))?
+                    .1;
+            let mut out: Vec<Step> = tab(app, "Slide Master").into_iter().collect();
+            out.extend([click("Insert Placeholder"), item(entry)]);
+            Plan::doc(out)
+        }
+        "handout.placeholders" if target == deckcraft_engine::Target::Handout => {
+            let keys = [
+                ("header", "Header", deckcraft_model::PhType::Header),
+                ("date", "Date", deckcraft_model::PhType::Date),
+                ("footer", "Footer", deckcraft_model::PhType::Footer),
+                ("pageNumber", "Page Number", deckcraft_model::PhType::SlideNum),
+            ];
+            let master = state.doc.handout_master.as_ref()?;
+            let mut out: Vec<Step> = tab(app, "Handout Master").into_iter().collect();
+            for (key, label, kind) in keys {
+                let Some(want) = p.get(key).and_then(Value::as_bool) else { continue };
+                let shown = master.shapes.iter().any(|shape| shape.ph_type() == Some(kind));
+                out.push(Step::new(At::Check(label.to_owned()), if want == shown { Do::Look } else { Do::Click(Mods::NONE) }));
+            }
+            Plan::doc(out)
+        }
         _ => None,
     }
 }
@@ -564,6 +658,14 @@ fn compress_entry(p: &Value) -> Option<&'static str> {
 
 /// File, New, and the theme's tile (or the blank one)
 fn file(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    // File, Info, its Title typed and Enter, Esc back to the slides
+    if command == "file.properties" && only(p, &["title"]) && app.session.active().is_some() {
+        let title = p.get("title")?.as_str()?;
+        let mut out = vec![Step::click(At::Tab("File")), click("Info")];
+        typed_field(&mut out, At::Field("Title".to_owned(), Find::First), title, true);
+        out.push(key(Key::Escape, "Esc"));
+        return Plan::doc(out);
+    }
     if command != "file.new" || !only(p, &["theme"]) {
         return None;
     }
@@ -1141,6 +1243,27 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let mut out: Vec<Step> = tab(app, shown).into_iter().collect();
             out.push(click("Close Master View"));
             Plan::doc(out)
+        }
+        // The change's own Accept in the Revisions pane
+        "review.accept" if app.ui.pane.as_deref() == Some("revisions") && only(p, &["index"]) => {
+            let index = p.get("index")?.as_u64()? as usize;
+            Plan::doc(vec![Step::click(At::InPane("Accept".to_owned(), index))])
+        }
+        "view.zoomDialog" => dialogs(app, command, p),
+        "view.handoutMaster" if only(p, &[]) => {
+            let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
+            out.push(click("Handout Master"));
+            Plan::doc(out)
+        }
+        // Slides Per Page's menu on the Handout Master tab, its item
+        "view.handoutPerPage" if only(p, &["n"]) && app.session.active()?.selection.target == deckcraft_engine::Target::Handout => {
+            let n = u8::try_from(p.get("n")?.as_u64()?).ok().filter(|n| [1, 2, 3, 4, 6, 9].contains(n) && *n != app.ui.handout_per_page)?;
+            let mut out: Vec<Step> = tab(app, "Handout Master").into_iter().collect();
+            out.extend([
+                click(&format!("Slides Per Page: {}", app.ui.handout_per_page)),
+                item(format!("{n} Slide{}", if n == 1 { "" } else { "s" })),
+            ]);
+            Plan::ui(out, Check::PerPage(n))
         }
         // End Review, whose button also shuts the Revisions pane the compare opened
         "review.endCompare" if only(p, &[]) => {
@@ -2513,6 +2636,32 @@ fn motion(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         return transitions(app, command, p);
     }
     match command {
+        // A motion path from the Animations tab's gallery: its own path, as the tile gives it
+        "animation.set" if text("class") == Some("path") && only(p, &["effect", "class", "ids"]) => {
+            out.extend(tab(app, "Animations"));
+            out.push(click(super::super::animation(text("effect")?)?));
+            return Plan::doc(out);
+        }
+        // The shape with the animations selected, then Animation Painter
+        "animation.painter" if only(p, &["id"]) && app.session.anim_painter.is_none() => {
+            let id = ShapeId(u32::try_from(p.get("id")?.as_u64()?).ok()?);
+            let animated = state.doc.slides.get(state.selection.slide)?.animations.iter().any(|anim| anim.shape == id);
+            if !animated {
+                return None;
+            }
+            let mut out = selecting(app, command, &json!({ "ids": [id] }));
+            out.extend(tab(app, "Animations"));
+            out.push(click("Animation Painter"));
+            return Plan::ui(out, Check::Painter(true));
+        }
+        // The armed painter: the shape it goes on clicked
+        "animation.painterApply" if app.session.anim_painter.is_some() && only(p, &["ids"]) => {
+            let [id] = named(p)[..] else { return None };
+            if slide_of(app, id) != Some(state.selection.slide) {
+                return None;
+            }
+            return Plan::doc(vec![Step::click(At::Shape(id))]);
+        }
         "chart.type" | "chart.options" | "chart.data" => return charts(app, command, p, out),
         "animation.add" if only(p, &["effect", "class"]) => {
             use deckcraft_model::anim::{ANIMATIONS, AnimClass};
@@ -3000,6 +3149,42 @@ fn guides(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             state.doc.guides.get(index)?;
             // Dragged off the slide past its top or left side
             out.push(Step::drag(At::Guide(index), At::GuideMoved(index, -60.0)));
+        }
+        // The guides there moved to their places, the rest added from the slide's menu (each comes in the middle) and
+        // dragged there, the ones past them dragged off, last first
+        "guide.set" if only(p, &["guides"]) => {
+            let want: Vec<(bool, f64)> = p
+                .get("guides")?
+                .as_array()?
+                .iter()
+                .map(|guide| Some((guide.get("vertical")?.as_bool()?, guide.get("pos")?.as_f64()?)))
+                .collect::<Option<_>>()?;
+            let now = &state.doc.guides;
+            for (i, (vertical, pos)) in want.iter().copied().enumerate() {
+                match now.get(i) {
+                    Some(guide) if guide.vertical != vertical => return None,
+                    Some(guide) => {
+                        if (guide.pos - pos).abs() > 0.01 {
+                            out.push(Step::drag(At::Guide(i), At::GuideMoved(i, pos)));
+                        }
+                    }
+                    None => {
+                        let (x, y) = free_spot(app)?;
+                        out.extend([
+                            Step::context(At::SlidePoint(x, y)),
+                            item("Grid and Guides"),
+                            item(if vertical { "Add Vertical Guide" } else { "Add Horizontal Guide" }),
+                        ]);
+                        let middle = if vertical { size.width / 2.0 } else { size.height / 2.0 };
+                        if (pos - middle).abs() > 0.01 {
+                            out.push(Step::drag(At::Guide(i), At::GuideMoved(i, pos)));
+                        }
+                    }
+                }
+            }
+            for i in (want.len()..now.len()).rev() {
+                out.push(Step::drag(At::Guide(i), At::GuideMoved(i, -60.0)));
+            }
         }
         _ => return None,
     }

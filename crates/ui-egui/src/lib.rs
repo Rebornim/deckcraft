@@ -169,6 +169,9 @@ pub struct SlideApp {
     /// its thumbnails, onto what the command worked on
     #[cfg(not(target_arch = "wasm32"))]
     agent_after: Option<egui::Pos2>,
+    /// The dialog key of the box the agent's last way opened and left showing (Find, Zoom): the next way shuts it
+    #[cfg(not(target_arch = "wasm32"))]
+    agent_dialog: Option<&'static str>,
     /// The person beside the agent in the window: their input sorted, their selection kept, their undo told
     #[cfg(not(target_arch = "wasm32"))]
     agent_shared: agent_aim::Shared,
