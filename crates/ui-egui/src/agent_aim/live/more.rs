@@ -38,6 +38,12 @@ pub(super) enum Check {
     Grid(Option<f64>, Option<bool>),
     /// The Thesaurus pane looks up this word
     Thesaurus(String),
+    /// The clip plays (true) or does not
+    Media(ShapeId, bool),
+    /// The clip stands at this time, in seconds, within the tolerance given (a playing clip a little past it)
+    MediaAt(ShapeId, f64, f64),
+    /// The animated GIF is paused (true) or plays
+    Gif(ShapeId, bool),
 }
 
 /// Where a step works on the selected shape
@@ -168,6 +174,21 @@ pub(super) fn done(app: &SlideApp, check: &Check) -> bool {
             let prefs = &app.session.prefs;
             spacing.is_none_or(|spacing| (prefs.grid_spacing - spacing).abs() < 0.01) && snap.is_none_or(|snap| prefs.snap_to_grid == snap)
         }
+        Check::Media(id, playing) => app.media.is_playing(*id) == *playing,
+        Check::MediaAt(id, at, near) => app.media.status(*id).is_some_and(|status| {
+            let ahead = status.position - at;
+            ahead.abs() <= *near || (app.media.is_playing(*id) && (0.0..=0.4).contains(&ahead))
+        }),
+        Check::Gif(id, paused) => app.session.gif_paused.contains(id) == *paused,
+    }
+}
+
+/// The answer to a command done through the window whose result is the window's own: the clip it worked on
+pub(super) fn answer(app: &SlideApp, check: &Check) -> Value {
+    match check {
+        Check::Media(id, _) | Check::MediaAt(id, ..) => json!({ "id": id }),
+        Check::Gif(id, _) => json!({ "id": id, "playing": !app.session.gif_paused.contains(id) }),
+        _ => json!({}),
     }
 }
 
@@ -265,6 +286,7 @@ fn plan(app: &SlideApp, ctx: &Context, command: &str, p: &Value) -> Option<Plan>
         "guide" => guides(app, command, p),
         "file" => file(app, command, p),
         "picture" => pictures(app, command, p),
+        "media" => media(app, command, p),
         _ => None,
     }
 }
@@ -311,6 +333,59 @@ fn pictures(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
         _ => return None,
     }
     Plan::doc(out)
+}
+
+/// The media bar's play and pause button under a selected clip
+const PLAY_PAUSE: &str = "Play or pause media";
+
+/// The clip clicked, then its own control on the slide: the animated GIF's play or pause button in its corner, the
+/// media bar's play and pause button, a point on its seek bar as far along as the time is. A stop is the bar's pause,
+/// the clip then stopped by the command. A clip already as asked, a poster frame and a play from a set time have no
+/// way here
+fn media(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    let id = *named(p).first()?;
+    let state = app.session.active()?;
+    let shape = state.doc.slides.iter().find_map(|slide| deckcraft_model::find_shape(&slide.shapes, id))?;
+    let clip = match &shape.kind {
+        deckcraft_model::ShapeKind::Media(clip) => Some(clip.clone()),
+        _ => None,
+    };
+    let playing = app.media.is_playing(id);
+    let mut out = selecting(app, command, p);
+    let mut after = false;
+    let check = match command {
+        "media.gifPlay" if clip.is_none() && only(p, &["play"]) => {
+            let paused = app.session.gif_paused.contains(&id);
+            if p.get("play").and_then(Value::as_bool).is_some_and(|play| play != paused) {
+                return None;
+            }
+            out.push(click(if paused { "Play animated GIF" } else { "Pause animated GIF" }));
+            Check::Gif(id, !paused)
+        }
+        "media.play" if clip.is_some() && !playing && only(p, &[]) => {
+            out.push(click(PLAY_PAUSE));
+            Check::Media(id, true)
+        }
+        "media.pause" | "media.stop" if clip.is_some() && playing && only(p, &[]) => {
+            out.push(click(PLAY_PAUSE));
+            after = command == "media.stop";
+            Check::Media(id, false)
+        }
+        "media.seek" if only(p, &["ms"]) => {
+            let clip = clip?;
+            let seconds = p.get("ms")?.as_f64()? / 1000.0;
+            let duration = app.media.status(id).map(|status| status.duration).filter(|d| *d > 0.0).unwrap_or(f64::from(clip.duration_ms) / 1000.0);
+            if duration <= 0.0 || !(0.0..=duration).contains(&seconds) {
+                return None;
+            }
+            out.push(Step::click(At::Along("Seek".to_owned(), (seconds / duration) as f32)));
+            Check::MediaAt(id, seconds, (duration * 0.08).max(0.05))
+        }
+        _ => return None,
+    };
+    let mut plan = Plan::ui(out, check)?;
+    plan.after = after;
+    Some(plan)
 }
 
 /// The Crop menu's item for the same crop on every side
@@ -934,6 +1009,12 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             };
             let mut out: Vec<Step> = tab(app, shown).into_iter().collect();
             out.push(click("Close Master View"));
+            Plan::doc(out)
+        }
+        // End Review, whose button also shuts the Revisions pane the compare opened
+        "review.endCompare" if only(p, &[]) => {
+            let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
+            out.push(click("End Review"));
             Plan::doc(out)
         }
         "review.spelling" | "review.accessibility" if only(p, &[]) => {
@@ -2860,6 +2941,11 @@ pub(super) fn place(app: &SlideApp, ctx: &Context, at: &At) -> Option<Rect> {
             super::super::caret(app, text.shape, text.cell, Some((*para, *at))).map(|at| point(at + Vec2::new(2.0, 0.0)))
         }
         At::Grid(rows, cols) => grid_square(ctx, *rows, *cols),
+        // A slider's track runs between its ends less a handle's half width each side
+        At::Along(name, t) => find(ctx, name, Find::First).map(|rect| {
+            let inset = (rect.height() / 2.0).min(rect.width() / 4.0);
+            point(Pos2::new(rect.left() + inset + (rect.width() - 2.0 * inset) * t.clamp(0.0, 1.0), rect.center().y))
+        }),
         At::Sheet(row, col) => craft::automation::pointer::noted(ctx, ("chart data cell", *row as u32, *col as u32)).map(|rect| point(rect.center())),
         _ => None,
     }

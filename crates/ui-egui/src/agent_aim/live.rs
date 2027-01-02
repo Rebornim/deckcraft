@@ -192,6 +192,8 @@ enum At {
     Grid(usize, usize),
     /// The ribbon row's end chevron, while the ribbon control of this name lies under or past it
     Chevron(String, Find),
+    /// A point this far along a control of this name, from its left end (0) to its right (1): a slider's value
+    Along(String, f32),
 }
 
 /// What a step does there
@@ -501,7 +503,7 @@ pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
 }
 
 /// The commands whose picture the window takes only from the system's own file dialog
-const FROM_FILE: [&str; 2] = ["insert.picture", "picture.change"];
+const FROM_FILE: [&str; 4] = ["insert.picture", "picture.change", "insert.audio", "insert.video"];
 
 /// A picture from a file: the window's way opens the system's file dialog, which the agent never drives. The command
 /// runs at once, quietly, with no show
@@ -1364,7 +1366,8 @@ fn place(app: &SlideApp, ctx: &Context, at: &At, before: Option<Rect>, params: &
         | At::Nth(..)
         | At::DialogField
         | At::InText(..)
-        | At::Grid(..) => more::place(app, ctx, at),
+        | At::Grid(..)
+        | At::Along(..) => more::place(app, ctx, at),
         At::Check(name) => field(ctx, name, Find::First, craft::ui::contract::Role::CHECK_BOX),
         At::Chevron(name, how) => super::squeezed(ctx, name, *how),
     }
@@ -1515,7 +1518,14 @@ fn name_of(at: &At) -> String {
     match at {
         At::Tab(name) => (*name).to_owned(),
         At::Chevron(..) => "Scroll ribbon".to_owned(),
-        At::Named(name, _) | At::Item(name) | At::Field(name, _) | At::Choice(name) | At::Check(name) | At::InPane(name, _) | At::Nth(name, _) => {
+        At::Named(name, _)
+        | At::Item(name)
+        | At::Field(name, _)
+        | At::Choice(name)
+        | At::Check(name)
+        | At::InPane(name, _)
+        | At::Nth(name, _)
+        | At::Along(name, _) => {
             name.clone()
         }
         other => format!("{other:?}"),
@@ -2947,7 +2957,7 @@ fn routed(app: &mut SlideApp, live: &Live) -> Reply {
         return Reply::from_result(app.run(&live.command, live.params.clone()));
     }
     if !matches!(live.check, more::Check::Doc) {
-        return Reply::from_result(Ok(json!({})));
+        return Reply::from_result(Ok(more::answer(app, &live.check)));
     }
     let Some(expected) = &live.expected else { return Reply::from_result(Ok(Value::Null)) };
     if let Some(state) = app.session.active_mut() {

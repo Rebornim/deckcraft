@@ -246,9 +246,13 @@ fn settle(app: &SlideApp, ctx: &Context, channel: &mut ControlChannel, request: 
     channel.settle(request, reply, document, settle_ms(ctx.global_style().animation_time));
 }
 
-/// A command done without its show: the person's selection is kept across it
+/// A command done without its show: the person's selection is kept across it. A selection that is still the agent's
+/// own (the person selected nothing since its last command) is not the person's: the command's own selection stays,
+/// as the agent's, or the next command would count the old one coming back as the person's change
 pub(super) fn keep_selection(app: &mut SlideApp) {
-    app.agent_shared.kept = app.session.active().map(|state| state.selection.clone());
+    let now = app.session.active().map(|state| state.selection.clone());
+    let shared = &mut app.agent_shared;
+    shared.kept = if now.is_some() && now == shared.agent { None } else { now };
 }
 
 /// The document as the agent's command finds it, to tell its change from none

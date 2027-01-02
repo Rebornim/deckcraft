@@ -803,7 +803,24 @@ struct Trick {
     pic: u64,
     /// The picture's bytes, base64: what the insert and change of a picture from a file give
     png: String,
+    /// On the last slide: an animated GIF, a sound and a video, each looping
+    gif: u64,
+    aud: u64,
+    vid: u64,
 }
+
+/// A small animated GIF of our own: a dark ball in two places, two frames
+const BALL_GIF: [u8; 187] = [
+    71, 73, 70, 56, 57, 97, 16, 0, 16, 0, 129, 0, 0, 255, 255, 255, 30, 30, 30, 0, 0, 0, 0, 0, 0, 33, 255, 11, 78, 69, 84, 83, 67, 65, 80, 69, 50,
+    46, 48, 3, 1, 0, 0, 0, 33, 249, 4, 0, 20, 0, 0, 0, 44, 0, 0, 0, 0, 16, 0, 16, 0, 0, 8, 45, 0, 1, 8, 28, 72, 176, 160, 193, 131, 8, 19, 42, 92,
+    40, 48, 128, 195, 0, 11, 31, 62, 76, 40, 81, 34, 194, 138, 19, 15, 98, 116, 120, 113, 35, 197, 138, 17, 51, 50, 28, 73, 178, 164, 201, 128, 0,
+    33, 249, 4, 1, 20, 0, 2, 0, 44, 2, 0, 4, 0, 12, 0, 8, 0, 129, 255, 255, 255, 30, 30, 30, 0, 0, 0, 0, 0, 0, 8, 43, 0, 5, 8, 0, 64, 16, 64, 128,
+    131, 1, 4, 14, 44, 40, 16, 97, 194, 130, 0, 20, 10, 112, 8, 81, 34, 69, 134, 10, 47, 18, 180, 136, 112, 225, 198, 137, 29, 5, 66, 116, 40, 48,
+    32, 0, 59,
+];
+/// A half-second tone and a half-second clip, the media crate's own test files
+const TONE: &[u8] = include_bytes!("../../media/tests/fixtures/tone-alac.m4a");
+const CLIP: &[u8] = include_bytes!("../../media/tests/fixtures/clip-h264.mp4");
 
 fn trick_deck(app: &mut SlideApp) -> Trick {
     let run = |app: &mut SlideApp, command: &str, params: serde_json::Value| app.session.execute(command, &params).unwrap_or_default();
@@ -830,10 +847,14 @@ fn trick_deck(app: &mut SlideApp) -> Trick {
     for n in 2..=30 {
         run(app, "slide.new", json!({"layout": "titleOnly", "title": format!("Filler {n}")}));
     }
+    let gif = id(run(app, "insert.picture", json!({"data": base64(&BALL_GIF), "name": "ball.gif", "rect": [100.0, 120.0, 160.0, 160.0]})));
+    let aud = id(run(app, "insert.audio", json!({"data": base64(TONE), "name": "tone.m4a", "rect": [420.0, 140.0, 60.0, 60.0]})));
+    let vid = id(run(app, "insert.video", json!({"data": base64(CLIP), "name": "clip.mp4", "rect": [560.0, 120.0, 320.0, 200.0]})));
+    run(app, "media.options", json!({"loop": true, "ids": [aud, vid]}));
     run(app, "slide.go", json!({"index": 0}));
     run(app, "edit.deselect", json!({}));
     run(app, "view.pane", json!({"pane": "selection"}));
-    Trick { big, hid, edge, rot, ga, gb, grp, pic, png: base64(&png) }
+    Trick { big, hid, edge, rot, ga, gb, grp, pic, png: base64(&png), gif, aud, vid }
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -901,14 +922,25 @@ fn trick_calls(t: &Trick) -> Vec<(&'static str, serde_json::Value)> {
         ("picture.reset", json!({"ids": [t.pic]})),
         ("picture.removeBackground", json!({"tolerance": 20, "ids": [t.pic]})),
         ("picture.compress", json!({"ppi": 150, "ids": [t.pic]})),
-        // 38: the ungrouped circles grouped again
-        ("arrange.group", json!({"ids": [t.ga, t.gb]})),
-        // 39, 40: a picture from a file: the system's file dialog picks it, never driven
+        // 38, 39: a picture from a file: the system's file dialog picks it, never driven
         ("insert.picture", json!({"data": t.png, "name": "sun.png", "rect": [80.0, 80.0, 120.0, 120.0]})),
         ("picture.change", json!({"data": t.png, "name": "triangle.png", "ids": [t.pic]})),
-        // 41: a colour clicked in the picture (not acted out yet)
+        // 40: the ungrouped circles grouped again, right after the quiet ones: the selection they left is the agent's
+        ("arrange.group", json!({"ids": [t.ga, t.gb]})),
+        // 41-50: media: from a file quiet, then the GIF's button, the media bar's play and pause and its seek bar
+        ("insert.picture", json!({"data": base64(&BALL_GIF), "name": "ball.gif", "rect": [100.0, 330.0, 120.0, 120.0]})),
+        ("media.gifPlay", json!({"id": t.gif, "play": false})),
+        ("insert.audio", json!({"data": base64(TONE), "name": "beep.m4a", "rect": [420.0, 330.0, 60.0, 60.0]})),
+        ("media.play", json!({"id": t.aud})),
+        ("media.stop", json!({"id": t.aud})),
+        ("insert.video", json!({"data": base64(CLIP), "name": "bars.mp4", "rect": [60.0, 20.0, 160.0, 90.0]})),
+        ("media.play", json!({"id": t.vid})),
+        ("media.pause", json!({"id": t.vid})),
+        ("media.seek", json!({"id": t.vid, "ms": 250})),
+        ("media.posterFrame", json!({"id": t.vid, "ms": 250})),
+        // 51: a colour clicked in the picture (not acted out yet)
         ("picture.transparentColor", json!({"color": "#FFFFFF", "ids": [t.pic]})),
-        // 42: the person's review ended by the agent
+        // 52: the person's review ended by the agent
         ("review.endCompare", json!({})),
         ("slide.inspect", json!({})),
     ]
@@ -949,7 +981,7 @@ fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since
         let ctx = h.ctx.clone();
         let _ = h.state_mut().0.agent_overlays(&ctx, true);
     }
-    if once(42) {
+    if once(52) {
         println!("PERSON compares with a copy");
         let app = &mut h.state_mut().0;
         let copy = app.session.execute("file.saveBytes", &json!({})).ok().and_then(|reply| reply["data"].as_str().map(str::to_owned));
@@ -1034,15 +1066,25 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         ("picture: Reset Picture acted out", routed(35)),
         ("picture: Remove Background acted out", routed(36)),
         ("picture: Compress Pictures, Web (150 ppi) acted out", routed(37)),
-        ("the ungrouped circles grouped again through the ribbon", routed(38)),
-        ("picture from a file: insert quiet, no file dialog driven", quiet(39)),
-        ("picture from a file: change quiet, no file dialog driven", quiet(40)),
-        ("picture: Set Transparent Color acted out", routed(41)),
-        ("End Review closes the Revisions pane", at(42).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
+        ("picture from a file: insert quiet, no file dialog driven", quiet(38)),
+        ("picture from a file: change quiet, no file dialog driven", quiet(39)),
+        ("right after the quiet ones, the circles grouped again through the ribbon (no selection change counted)", routed(40)),
+        ("animated GIF from a file: insert quiet", quiet(41)),
+        ("GIF paused through its own button", routed(42)),
+        ("audio from a file: insert quiet", quiet(43)),
+        ("audio played through the media bar", routed(44)),
+        ("audio stopped through the media bar", routed(45)),
+        ("video from a file: insert quiet", quiet(46)),
+        ("video played through the media bar", routed(47)),
+        ("video paused through the media bar", routed(48)),
+        ("video sought to 0.25 s on the seek bar", routed(49)),
+        ("video poster frame acted out", routed(50)),
+        ("picture: Set Transparent Color acted out", routed(51)),
+        ("End Review acted out through the Review tab", routed(52)),
+        ("End Review closes the Revisions pane", at(52).is_some_and(|f| f.pane.as_deref() != Some("revisions"))),
     ];
-    // Not fixed yet, told apart: a colour clicked in the picture is not acted out; a narrow window's row, scrolled by
-    // its chevron, paints none of the groups it scrolled in, so the control the pointer reaches there does nothing
-    let open = ["picture: Set Transparent Color acted out", "narrow window: Shape Fill reached", "narrow window: Align Center reached"];
+    // Not fixed yet, told apart: a colour clicked in the picture is not acted out; a poster frame has no control
+    let open = ["picture: Set Transparent Color acted out", "video poster frame acted out"];
     let mut all = true;
     for (check, ok) in checks {
         let known = open.contains(&check);
@@ -1468,10 +1510,10 @@ fn main() {
             println!("SHARED {} {check}", if ok { "ok" } else { "FAIL" });
         }
     }
-    // The trick scene's checks decide it, with the show: its quiet commands stand still on purpose
+    // The trick scene's checks decide it, with the show and the gate
     if trick {
         let passed = trick_checks(&trick_seen);
-        if !passed || drawn_on_show > 0 {
+        if !passed || drawn_on_show > 0 || failed {
             std::process::exit(3);
         }
         return;
