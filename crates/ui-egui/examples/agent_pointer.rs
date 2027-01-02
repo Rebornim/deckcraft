@@ -1018,6 +1018,19 @@ thread_local! {
 
 /// What the person does in the trick scene, after `replies` answers and `since` frames
 fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since: usize, did: &mut Vec<usize>) {
+    if replies == 66 && since == 40 && !did.contains(&66) {
+        did.push(66);
+        let at = pointer::now_at(&h.ctx).0;
+        println!("PERSON Esc mid-route, the pointer at {at:?}");
+        h.key_press(egui::Key::Escape);
+        ESC_DRIFT.with(|drift| drift.set(at.map(|at| (at, 0.0))));
+    }
+    if (66..68).contains(&replies)
+        && pointer::stopped(&h.ctx)
+        && let (Some((at, far)), Some(now)) = (ESC_DRIFT.with(std::cell::Cell::get), pointer::now_at(&h.ctx).0)
+    {
+        ESC_DRIFT.with(|drift| drift.set(Some((at, far.max(now.distance(at))))));
+    }
     let mut once = |at: usize| {
         let first = replies == at && since == 2 && !did.contains(&at);
         if first {
@@ -1050,19 +1063,6 @@ fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since
         println!("PERSON closes the command palette");
         let ctx = h.ctx.clone();
         let _ = h.state_mut().0.agent_overlays(&ctx, true);
-    }
-    if replies == 66 && since == 40 && !did.contains(&66) {
-        did.push(66);
-        let at = pointer::now_at(&h.ctx).0;
-        println!("PERSON Esc mid-route, the pointer at {at:?}");
-        h.key_press(egui::Key::Escape);
-        ESC_DRIFT.with(|drift| drift.set(at.map(|at| (at, 0.0))));
-    }
-    if (66..68).contains(&replies)
-        && pointer::stopped(&h.ctx)
-        && let (Some((at, far)), Some(now)) = (ESC_DRIFT.with(std::cell::Cell::get), pointer::now_at(&h.ctx).0)
-    {
-        ESC_DRIFT.with(|drift| drift.set(Some((at, far.max(now.distance(at))))));
     }
     if once(88) {
         println!("PERSON compares with a copy again");

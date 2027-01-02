@@ -413,26 +413,29 @@ fn masters(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     }
 }
 
+/// The shape's Format pane, its Text Options, the Wrap text in shape box: pointed at when it is already as asked
+fn wrap(app: &SlideApp, p: &Value) -> Option<Plan> {
+    let id = one_shape(app, p)?;
+    let now = app.session.active()?.shape(id)?.text.as_ref().and_then(|text| text.body.wrap).unwrap_or(true);
+    let want = p.get("on").and_then(Value::as_bool).unwrap_or(!now);
+    let mut out = selecting(app, "format.wrap", p);
+    if app.ui.pane.as_deref() != Some("format") {
+        open_pane(app, &mut out, "format")?;
+    }
+    if app.ui.format_tab != "text" {
+        out.push(click("Text Options"));
+    }
+    out.push(Step::new(At::Check("Wrap text in shape".to_owned()), if want == now { Do::Look } else { Do::Click(Mods::NONE) }));
+    Plan::doc(out)
+}
+
 /// Text and proofing through their own controls: the Symbol dialog's character, a misspelt word's own menu, the
 /// Thesaurus pane and its synonym, Replace Fonts, the Language dialog
 fn proofing(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
     let text = |key: &str| p.get(key).and_then(Value::as_str);
     match command {
         // The shape's Format pane, its Text Options, the Wrap text in shape box
-        "format.wrap" if only(p, &["on", "ids"]) => {
-            let id = one_shape(app, p)?;
-            let now = app.session.active()?.shape(id)?.text.as_ref().and_then(|text| text.body.wrap).unwrap_or(true);
-            let want = p.get("on").and_then(Value::as_bool).unwrap_or(!now);
-            let mut out = selecting(app, command, p);
-            if app.ui.pane.as_deref() != Some("format") {
-                open_pane(app, &mut out, "format")?;
-            }
-            if app.ui.format_tab != "text" {
-                out.push(click("Text Options"));
-            }
-            out.push(Step::new(At::Check("Wrap text in shape".to_owned()), if want == now { Do::Look } else { Do::Click(Mods::NONE) }));
-            Plan::doc(out)
-        }
+        "format.wrap" if only(p, &["on", "ids"]) => wrap(app, p),
         // Insert, Symbol, the character in its palette, Close: it goes in at the caret
         "insert.symbol" if editing(app) && only(p, &["text"]) => {
             let glyph = text("text")?;
@@ -1151,6 +1154,9 @@ fn open_pane(app: &SlideApp, out: &mut Vec<Step>, pane: &str) -> Option<()> {
 }
 
 fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    if let Some(plan) = handouts(app, command, p) {
+        return Some(plan);
+    }
     let on = p.get("on").and_then(Value::as_bool);
     let toggle = |name: &'static str, button: &str| {
         let now = flag_now(app, name);
@@ -1283,27 +1289,6 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             out.push(click("Close Master View"));
             Plan::doc(out)
         }
-        // The change's own Accept in the Revisions pane
-        "review.accept" if app.ui.pane.as_deref() == Some("revisions") && only(p, &["index"]) => {
-            let index = p.get("index")?.as_u64()? as usize;
-            Plan::doc(vec![Step::click(At::InPane("Accept".to_owned(), index))])
-        }
-        "view.zoomDialog" => dialogs(app, command, p),
-        "view.handoutMaster" if only(p, &[]) => {
-            let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
-            out.push(click("Handout Master"));
-            Plan::doc(out)
-        }
-        // Slides Per Page's menu on the Handout Master tab, its item
-        "view.handoutPerPage" if only(p, &["n"]) && app.session.active()?.selection.target == deckcraft_engine::Target::Handout => {
-            let n = u8::try_from(p.get("n")?.as_u64()?).ok().filter(|n| [1, 2, 3, 4, 6, 9].contains(n) && *n != app.ui.handout_per_page)?;
-            let mut out: Vec<Step> = tab(app, "Handout Master").into_iter().collect();
-            out.extend([
-                click(&format!("Slides Per Page: {}", app.ui.handout_per_page)),
-                item(format!("{n} Slide{}", if n == 1 { "" } else { "s" })),
-            ]);
-            Plan::ui(out, Check::PerPage(n))
-        }
         // End Review, whose button also shuts the Revisions pane the compare opened
         "review.endCompare" if only(p, &[]) => {
             let mut out: Vec<Step> = tab(app, "Review").into_iter().collect();
@@ -1335,6 +1320,34 @@ fn view(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             let mut out: Vec<Step> = tab(app, "Draw").into_iter().collect();
             out.push(click(button));
             Plan::ui(out, Check::Ink(ink))
+        }
+        _ => None,
+    }
+}
+
+/// The Revisions pane's Accept, the Zoom box, the Handout Master's view and its Slides Per Page
+fn handouts(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
+    match command {
+        // The change's own Accept in the Revisions pane
+        "review.accept" if app.ui.pane.as_deref() == Some("revisions") && only(p, &["index"]) => {
+            let index = p.get("index")?.as_u64()? as usize;
+            Plan::doc(vec![Step::click(At::InPane("Accept".to_owned(), index))])
+        }
+        "view.zoomDialog" => dialogs(app, command, p),
+        "view.handoutMaster" if only(p, &[]) => {
+            let mut out: Vec<Step> = tab(app, "View").into_iter().collect();
+            out.push(click("Handout Master"));
+            Plan::doc(out)
+        }
+        // Slides Per Page's menu on the Handout Master tab, its item
+        "view.handoutPerPage" if only(p, &["n"]) && app.session.active()?.selection.target == deckcraft_engine::Target::Handout => {
+            let n = u8::try_from(p.get("n")?.as_u64()?).ok().filter(|n| [1, 2, 3, 4, 6, 9].contains(n) && *n != app.ui.handout_per_page)?;
+            let mut out: Vec<Step> = tab(app, "Handout Master").into_iter().collect();
+            out.extend([
+                click(&format!("Slides Per Page: {}", app.ui.handout_per_page)),
+                item(format!("{n} Slide{}", if n == 1 { "" } else { "s" })),
+            ]);
+            Plan::ui(out, Check::PerPage(n))
         }
         _ => None,
     }
