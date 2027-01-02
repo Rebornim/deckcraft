@@ -445,9 +445,9 @@ pub struct Timing {
 /// Starts, steps and ends the command being done through the window: once a frame, before the pointer is told where
 /// to go
 pub(crate) fn drive(app: &mut SlideApp, ctx: &Context) {
-    // Find shows in its own box here, a word looked up in the Thesaurus pane: the agent's are acted out, though they
-    // only read
-    pointer::act_out_reads(ctx, &["text.find", "review.thesaurus"]);
+    // Find shows in its own box here, a word looked up in the Thesaurus pane, the Find box opened: the agent's are
+    // acted out, though they only read
+    pointer::act_out_reads(ctx, &["text.find", "review.thesaurus", "app.find"]);
     shared::show_return(app);
     if let Some(mut live) = app.agent_live.take() {
         fade_ring(app, ctx, &mut live);

@@ -496,7 +496,7 @@ fn proofing(app: &SlideApp, command: &str, p: &Value) -> Option<Plan> {
             }
             let mut out: Vec<Step> = tab(app, "Home").into_iter().collect();
             out.extend([click("Replace Fonts…"), Step::click(At::Choice("Replace".to_owned())), item(from)]);
-            typed_field(&mut out, At::Field("With".to_owned(), Find::Lowest), to, false);
+            typed_field(&mut out, At::Choice("With".to_owned()), to, false);
             out.extend([key(Key::Tab, "Tab"), lowest("Replace"), lowest("Cancel")]);
             let mut plan = Plan::doc(out)?;
             plan.chain = Some(vec![(command.to_owned(), json!({"from": from, "to": to}))]);
