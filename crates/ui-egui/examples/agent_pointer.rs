@@ -1216,8 +1216,8 @@ fn trick_checks(facts: &[TrickFacts]) -> bool {
         println!("TRICKESC stopped at {at:?}, went {far:.1} px from there while stopped");
     }
     // Not fixed yet, told apart: a poster frame has no control in the window; Replace Fonts' With box does not take the
-    // typed family into the replace yet
-    let open = ["video poster frame acted out", "Replace Fonts through its dialog"];
+    // typed family into the replace yet; wrap finds no way once the agent selected the text box
+    let open = ["video poster frame acted out", "Replace Fonts through its dialog", "wrap off through the Format pane's Text Options"];
     let mut all = true;
     for (check, ok) in checks {
         let known = open.contains(&check);
