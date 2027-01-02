@@ -986,7 +986,8 @@ fn trick_person(h: &mut egui_kittest::Harness<'_, Window>, replies: usize, since
         println!("PERSON compares with a copy");
         let app = &mut h.state_mut().0;
         let copy = app.session.execute("file.saveBytes", &json!({})).ok().and_then(|reply| reply["data"].as_str().map(str::to_owned));
-        let _ = app.session.execute("slide.new", &json!({"layout": "blank"}));
+        // A change that leaves the selection as the agent left it: the agent's End Review is not quiet for it
+        let _ = app.session.execute("slide.notes", &json!({"text": "The person's note on the copy"}));
         if let Some(data) = copy {
             let _ = app.run("review.compare", json!({"name": "copy.deckcraft", "data": data}));
         }
