@@ -191,7 +191,7 @@ pub(super) fn done(app: &SlideApp, ctx: &Context, check: &Check) -> bool {
             ahead.abs() <= *near || (app.media.is_playing(*id) && (0.0..=0.4).contains(&ahead))
         }),
         Check::Gif(id, paused) => app.session.gif_paused.contains(id) == *paused,
-        Check::Dialog(key) => crate::dialogs::top_key(ctx).as_deref() == Some(*key),
+        Check::Dialog(key) => crate::dialogs::top_is(ctx, key),
         Check::Painter(on) => app.session.anim_painter.is_some() == *on,
         Check::PerPage(n) => app.ui.handout_per_page == *n,
         Check::Qat(id) => app.ui.qat.iter().any(|button| button.id == *id),

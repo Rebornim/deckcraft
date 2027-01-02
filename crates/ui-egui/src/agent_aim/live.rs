@@ -673,7 +673,7 @@ fn keys_on_shape(app: &SlideApp, live: &mut Live) {
 fn start(app: &mut SlideApp, ctx: &Context, id: usize, command: String, params: Value) -> Live {
     // The box the agent's last way opened and left for the person (Find, Zoom) shuts before this way, as its menu would
     if let Some(key) = app.agent_dialog.take()
-        && crate::dialogs::top_key(ctx).as_deref() == Some(key)
+        && crate::dialogs::top_is(ctx, key)
     {
         crate::dialogs::close_top(ctx);
     }
